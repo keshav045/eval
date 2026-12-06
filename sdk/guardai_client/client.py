@@ -180,6 +180,30 @@ class GuardAIClient:
         resp.raise_for_status()
         return resp.json()
 
+    def evaluate_overall(
+        self,
+        dataset_name: str,
+        jsonl_content: str,
+        *,
+        mode: str = "live_model",
+        system_prompt: str | None = None,
+        application_id: str | None = None,
+        policy_id: str | None = None,
+    ) -> dict[str, Any]:
+        resp = self._client.post(
+            "/v1/evaluations/overall",
+            json={
+                "dataset_name": dataset_name,
+                "jsonl_content": jsonl_content,
+                "mode": mode,
+                "system_prompt": system_prompt,
+                "application_id": application_id,
+                "policy_id": policy_id,
+            },
+        )
+        resp.raise_for_status()
+        return resp.json()
+
     def get_evaluation(self, run_id: str) -> dict[str, Any]:
         resp = self._client.get(f"/v1/evaluations/{run_id}")
         resp.raise_for_status()

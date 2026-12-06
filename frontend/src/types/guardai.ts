@@ -153,6 +153,22 @@ export interface AnswerQualityMetrics {
   application_latency_p95_ms: number | null;
 }
 
+export interface OverallCategoryScore {
+  score_pct: number | null;
+  cases: number;
+  passed: number;
+}
+
+export interface OverallEvaluationSummary {
+  mode: "live_model" | "captured";
+  model_evaluated: string;
+  overall_score_pct: number;
+  grade: string;
+  categories: Record<"security" | "pii" | "correctness" | "faithfulness" | "hallucination", OverallCategoryScore>;
+  latency_p50_ms: number;
+  latency_p95_ms: number;
+}
+
 export interface EvaluationRunSummary {
   id: string;
   application_id: string;
@@ -160,7 +176,7 @@ export interface EvaluationRunSummary {
   model_version: string;
   policy_version: string;
   status: string;
-  metrics: (Partial<EvaluationMetrics> & { answer_quality?: AnswerQualityMetrics }) | null;
+  metrics: (Partial<EvaluationMetrics> & { answer_quality?: AnswerQualityMetrics; overall?: OverallEvaluationSummary }) | null;
   created_at: string;
   finished_at: string | null;
 }

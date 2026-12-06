@@ -254,6 +254,29 @@ export class GuardAIApi {
     });
   }
 
+  getOverallStarter(): Promise<{ jsonl_content: string }> {
+    return this.request<{ jsonl_content: string }>("/v1/evaluations/overall/starter");
+  }
+
+  evaluateOverall(
+    datasetName: string,
+    jsonlContent: string,
+    mode: "live_model" | "captured",
+    systemPrompt?: string,
+    applicationId?: string
+  ): Promise<EvaluationUploadResponse> {
+    return this.request<EvaluationUploadResponse>("/v1/evaluations/overall", {
+      method: "POST",
+      body: JSON.stringify({
+        dataset_name: datasetName,
+        jsonl_content: jsonlContent,
+        mode,
+        system_prompt: systemPrompt?.trim() || undefined,
+        application_id: applicationId || undefined,
+      }),
+    });
+  }
+
   listApplications(): Promise<ApplicationRecord[]> {
     return this.request<ApplicationRecord[]>("/v1/applications");
   }
