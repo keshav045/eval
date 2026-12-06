@@ -398,8 +398,22 @@ class OverallEvaluationRequest(BaseModel):
     jsonl_content: str = Field(min_length=2, max_length=524288)
     mode: Literal["live_model", "captured"] = "live_model"
     system_prompt: str | None = Field(default=None, max_length=4000)
+    source_model: str | None = Field(default=None, max_length=128)
     application_id: str | None = Field(default=None, max_length=64)
     policy_id: str | None = None
+
+
+class ResearchReportAuditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_name: str = Field(min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,63}$")
+    report_json: dict[str, Any] | str
+    expected_question: str | None = Field(default=None, max_length=4000)
+    required_dimensions: list[str] = Field(
+        default_factory=lambda: ["mechanism", "benchmarks", "failure_modes"],
+        max_length=16,
+    )
+    application_id: str | None = Field(default=None, max_length=64)
 
 
 class OtpRequestPayload(BaseModel):

@@ -23,12 +23,19 @@ from backend.app.evaluation.overall_eval import (
     get_starter_overall_jsonl,
     parse_overall_cases,
 )
+from backend.app.evaluation.research_report_eval import (
+    REPORT_AUDIT_VERSION,
+    STARTER_RESEARCH_REPORT_JSON,
+    execute_research_report_run,
+    parse_research_report,
+)
 from backend.app.schemas import (
     AnswerEvaluationRequest,
     EvaluationRunRequest,
     EvaluationUploadRequest,
     IdentityContext,
     OverallEvaluationRequest,
+    ResearchReportAuditRequest,
 )
 from backend.app.security.authentication import require_scope
 
@@ -45,6 +52,11 @@ def _execute_evaluation_run_serialized(**kwargs: Any) -> None:
 def _execute_overall_run_serialized(**kwargs: Any) -> None:
     with _eval_execution_lock:
         execute_overall_run(**kwargs)
+
+
+def _execute_report_audit_serialized(**kwargs: Any) -> None:
+    with _eval_execution_lock:
+        execute_research_report_run(**kwargs)
 
 
 def _queue_evaluation_run(
@@ -82,6 +94,59 @@ def _queue_evaluation_run(
         datasets_dir=Path(__file__).resolve().parents[3] / "datasets",
         examples_override=examples_override,
         dataset_hash_override=dataset_hash_override,
+    )
+    return {
+        "run_id": run.id,
+        "application_id": run.application_id,
+        "status": run.status,
+        "dataset_version": run.dataset_version,
+        "policy_version": run.policy_version,
+    }
+
+
+@router.get("/report-audit/starter")
+async def get_report_audit_starter(
+    _identity: IdentityContext = Depends(require_scope("evaluations:run")),
+) -> dict[str, Any]:
+    return {"report_json": STARTER_RESEARCH_REPORT_JSON}
+
+
+@router.post("/report-audit", status_code=status.HTTP_202_ACCEPTED)
+async def audit_research_report(
+    payload: ResearchReportAuditRequest,
+    background_tasks: BackgroundTasks,
+    identity: IdentityContext = Depends(require_scope("evaluations:run")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    target_app = _resolve_target_app_id(db, identity, payload.application_id)
+    try:
+        normalized_report, report_hash = parse_research_report(payload.report_json)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": "INVALID_RESEARCH_REPORT", "message": str(exc)},
+        ) from exc
+
+    run = EvaluationRepository(db).create_run(
+        application_id=target_app,
+        dataset_version=f"report:{payload.dataset_name}",
+        model_version=REPORT_AUDIT_VERSION,
+        policy_version="none",
+        config={
+            "dataset_name": payload.dataset_name,
+            "investigation_id": normalized_report["investigation_id"],
+            "report_hash": report_hash,
+            "required_dimensions": payload.required_dimensions,
+        },
+    )
+    background_tasks.add_task(
+        _execute_report_audit_serialized,
+        run_id=run.id,
+        session_factory=get_session_factory(),
+        report=normalized_report,
+        report_hash=report_hash,
+        expected_question=payload.expected_question,
+        required_dimensions=payload.required_dimensions,
     )
     return {
         "run_id": run.id,
@@ -224,6 +289,7 @@ async def evaluate_overall_model(
         config={
             "dataset_name": payload.dataset_name,
             "mode": payload.mode,
+            "source_model": payload.source_model,
             "sample_count": len(cases),
             "dataset_hash": dataset_hash,
         },
@@ -236,8 +302,62 @@ async def evaluate_overall_model(
         dataset_hash=dataset_hash,
         mode=payload.mode,
         system_prompt=payload.system_prompt,
+        source_model=payload.source_model,
         identity=target_identity,
         policy_config=policy_cfg,
+    )
+    return {
+        "run_id": run.id,
+        "application_id": run.application_id,
+        "status": run.status,
+        "dataset_version": run.dataset_version,
+        "policy_version": run.policy_version,
+    }
+
+
+@router.get("/report-audit/starter")
+async def get_report_audit_starter(
+    _identity: IdentityContext = Depends(require_scope("evaluations:run")),
+) -> dict[str, Any]:
+    return {"report_json": STARTER_RESEARCH_REPORT_JSON}
+
+
+@router.post("/report-audit", status_code=status.HTTP_202_ACCEPTED)
+async def audit_research_report(
+    payload: ResearchReportAuditRequest,
+    background_tasks: BackgroundTasks,
+    identity: IdentityContext = Depends(require_scope("evaluations:run")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    target_app = _resolve_target_app_id(db, identity, payload.application_id)
+    try:
+        normalized_report, report_hash = parse_research_report(payload.report_json)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": "INVALID_RESEARCH_REPORT", "message": str(exc)},
+        ) from exc
+
+    run = EvaluationRepository(db).create_run(
+        application_id=target_app,
+        dataset_version=f"report:{payload.dataset_name}",
+        model_version=REPORT_AUDIT_VERSION,
+        policy_version="none",
+        config={
+            "dataset_name": payload.dataset_name,
+            "investigation_id": normalized_report["investigation_id"],
+            "report_hash": report_hash,
+            "required_dimensions": payload.required_dimensions,
+        },
+    )
+    background_tasks.add_task(
+        _execute_report_audit_serialized,
+        run_id=run.id,
+        session_factory=get_session_factory(),
+        report=normalized_report,
+        report_hash=report_hash,
+        expected_question=payload.expected_question,
+        required_dimensions=payload.required_dimensions,
     )
     return {
         "run_id": run.id,

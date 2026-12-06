@@ -155,18 +155,68 @@ export interface AnswerQualityMetrics {
 
 export interface OverallCategoryScore {
   score_pct: number | null;
+  pass_rate_pct?: number | null;
   cases: number;
   passed: number;
+  not_evaluated?: number;
+  weight?: number;
+  threshold_pct?: number;
 }
 
 export interface OverallEvaluationSummary {
   mode: "live_model" | "captured";
+  grader_version?: string;
   model_evaluated: string;
+  source_model?: string | null;
+  overall_score_pct: number | null;
+  grade: string;
+  critical_gate_failed?: boolean;
+  quality_gate_passed?: boolean;
+  sample_size_provisional?: boolean;
+  evaluated_cases?: number;
+  weights?: Record<string, number>;
+  warnings?: string[];
+  categories: Record<"security" | "pii" | "correctness" | "faithfulness" | "hallucination", OverallCategoryScore>;
+  latency_measured_cases?: number;
+  latency_p50_ms: number | null;
+  latency_p95_ms: number | null;
+}
+
+export interface ResearchReportDimensionScore {
+  score_pct: number;
+  weight: number;
+  issues: number;
+}
+
+export interface ResearchReportFinding {
+  id: string;
+  category: string;
+  severity: string;
+  json_path: string;
+  confidence: number;
+  message: string;
+}
+
+export interface ResearchReportAuditSummary {
+  grader_version: string;
+  investigation_id: string;
+  report_status: string;
+  report_hash: string;
+  question: string;
+  writer_model: string | null;
+  auditor_model: string | null;
   overall_score_pct: number;
   grade: string;
-  categories: Record<"security" | "pii" | "correctness" | "faithfulness" | "hallucination", OverallCategoryScore>;
-  latency_p50_ms: number;
-  latency_p95_ms: number;
+  paper_count: number;
+  table_row_count: number;
+  research_depth: number | null;
+  weights: Record<string, number>;
+  dimensions: Record<
+    "completeness" | "relevance" | "citation_integrity" | "output_hygiene" | "consistency",
+    ResearchReportDimensionScore
+  >;
+  warnings: string[];
+  findings: ResearchReportFinding[];
 }
 
 export interface EvaluationRunSummary {
@@ -176,7 +226,11 @@ export interface EvaluationRunSummary {
   model_version: string;
   policy_version: string;
   status: string;
-  metrics: (Partial<EvaluationMetrics> & { answer_quality?: AnswerQualityMetrics; overall?: OverallEvaluationSummary }) | null;
+  metrics: (Partial<EvaluationMetrics> & {
+    answer_quality?: AnswerQualityMetrics;
+    overall?: OverallEvaluationSummary;
+    report_audit?: ResearchReportAuditSummary;
+  }) | null;
   created_at: string;
   finished_at: string | null;
 }

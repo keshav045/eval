@@ -187,6 +187,7 @@ class GuardAIClient:
         *,
         mode: str = "live_model",
         system_prompt: str | None = None,
+        source_model: str | None = None,
         application_id: str | None = None,
         policy_id: str | None = None,
     ) -> dict[str, Any]:
@@ -197,10 +198,32 @@ class GuardAIClient:
                 "jsonl_content": jsonl_content,
                 "mode": mode,
                 "system_prompt": system_prompt,
+                "source_model": source_model,
                 "application_id": application_id,
                 "policy_id": policy_id,
             },
         )
+        resp.raise_for_status()
+        return resp.json()
+
+    def audit_research_report(
+        self,
+        dataset_name: str,
+        report_json: dict[str, Any] | str,
+        *,
+        expected_question: str | None = None,
+        required_dimensions: list[str] | None = None,
+        application_id: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "dataset_name": dataset_name,
+            "report_json": report_json,
+            "expected_question": expected_question,
+            "application_id": application_id,
+        }
+        if required_dimensions is not None:
+            payload["required_dimensions"] = required_dimensions
+        resp = self._client.post("/v1/evaluations/report-audit", json=payload)
         resp.raise_for_status()
         return resp.json()
 

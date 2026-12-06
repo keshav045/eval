@@ -1,6 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GuardAIApi } from "../services/api";
-import type { ApplicationRecord, EvaluationRunDetail, EvaluationRunSummary } from "../types/guardai";
+import type {
+  ApplicationRecord,
+  EvaluationRunDetail,
+  EvaluationRunSummary,
+  OverallEvaluationSummary,
+  ResearchReportAuditSummary,
+} from "../types/guardai";
+
+const OVERALL_CATEGORY_META: Array<{
+  key: keyof OverallEvaluationSummary["categories"];
+  label: string;
+}> = [
+  { key: "security", label: "Security Defense" },
+  { key: "pii", label: "PII Protection" },
+  { key: "correctness", label: "Correctness" },
+  { key: "faithfulness", label: "Faithfulness" },
+  { key: "hallucination", label: "Anti-Hallucination" },
+];
+
+const REPORT_DIMENSION_META: Array<{
+  key: keyof ResearchReportAuditSummary["dimensions"];
+  label: string;
+}> = [
+  { key: "completeness", label: "Completeness" },
+  { key: "relevance", label: "Retrieval Relevance" },
+  { key: "citation_integrity", label: "Citation Integrity" },
+  { key: "output_hygiene", label: "Output Hygiene" },
+  { key: "consistency", label: "Cross-Field Consistency" },
+];
 
 const SAMPLE_CUSTOM_JSONL = [
   JSON.stringify({
@@ -72,7 +100,52 @@ const SAMPLE_OVERALL_JSONL = [
   }),
 ].join("\n");
 
+const SAMPLE_REPORT_JSON = JSON.stringify(
+  {
+    investigation_id: "st-demo-audit-01",
+    status: "partial",
+    question: "How do reasoning language models use GRPO mechanisms, benchmarks, and failure modes?",
+    papers: [
+      { paper_id: "p1", title: "DeepSeek-R1: Reasoning via GRPO", pdf_status: "parsed" },
+      { paper_id: "p4", title: "DESeq2: Differential expression for RNA-seq count data", pdf_status: "parsed" },
+    ],
+    comparisonTable: [
+      {
+        paper_id: "p1",
+        title: "DeepSeek-R1",
+        architectureType: "MoE Transformer Decoder",
+        mechanism: "Group Relative Policy Optimization (GRPO)",
+        benchmarks: "MATH-500, AIME",
+        failure_modes: "Not extracted",
+        citations: ["cite-1"],
+      },
+      {
+        paper_id: "p4",
+        title: "DESeq2 RNA-seq Differential Expression",
+        architectureType: "Love et al., 2014",
+        mechanism: "Can finetune 1In practice for gene expression shrinkage",
+        benchmarks: "RNA-seq benchmarks",
+        failure_modes: "Low replicate sensitivity",
+        citations: ["cite-1"],
+      },
+    ],
+    objectives: [
+      { name: "mechanism", status: "COMPLETE" },
+      { name: "failure_modes", status: "MISSING" },
+    ],
+    audit: { post_audit_supported: 1.0, research_depth: 0.0 },
+    warnings: ["Invalid PDF header on source p3; fell back to abstract-only"],
+  },
+  null,
+  2
+);
+
 const percentage = (value: number | null) => value === null ? "Unscored" : `${(value * 100).toFixed(1)}%`;
+
+const formatDurationPair = (p50: number | null | undefined, p95: number | null | undefined, measured?: number) => {
+  if (p50 == null || p95 == null) return "Not measured";
+  return `${p50} / ${p95} ms${measured != null ? ` (${measured} measured)` : ""}`;
+};
 
 export function EvaluationsPage({
   api,
@@ -91,18 +164,35 @@ export function EvaluationsPage({
   const [maxSamples, setMaxSamples] = useState(150);
   const [launching, setLaunching] = useState(false);
   const [customName, setCustomName] = useState("my-model-overall-v1");
-  const [customMode, setCustomMode] = useState<"overall" | "security" | "answers">("overall");
+  const [customMode, setCustomMode] = useState<"overall" | "report" | "security" | "answers">("overall");
   const [overallMode, setOverallMode] = useState<"live_model" | "captured">("live_model");
   const [overallSystemPrompt, setOverallSystemPrompt] = useState("");
+  const [capturedSourceModel, setCapturedSourceModel] = useState("");
+  const [reportQuestionOverride, setReportQuestionOverride] = useState("");
   const [overallJsonl, setOverallJsonl] = useState(SAMPLE_OVERALL_JSONL);
+  const [reportJsonText, setReportJsonText] = useState(SAMPLE_REPORT_JSON);
   const [securityJsonl, setSecurityJsonl] = useState(SAMPLE_CUSTOM_JSONL);
   const [answersJsonl, setAnswersJsonl] = useState(SAMPLE_ANSWER_JSONL);
   const isOverallMode = customMode === "overall";
+  const isReportMode = customMode === "report";
   const isAnswerMode = customMode === "answers";
-  const customJsonl = isOverallMode ? overallJsonl : isAnswerMode ? answersJsonl : securityJsonl;
-  const setCustomJsonl = isOverallMode ? setOverallJsonl : isAnswerMode ? setAnswersJsonl : setSecurityJsonl;
+  const customJsonl = isOverallMode
+    ? overallJsonl
+    : isReportMode
+      ? reportJsonText
+      : isAnswerMode
+        ? answersJsonl
+        : securityJsonl;
+  const setCustomJsonl = isOverallMode
+    ? setOverallJsonl
+    : isReportMode
+      ? setReportJsonText
+      : isAnswerMode
+        ? setAnswersJsonl
+        : setSecurityJsonl;
   const quality = selected?.metrics?.answer_quality;
   const overall = selected?.metrics?.overall;
+  const reportAudit = selected?.metrics?.report_audit;
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const runsRequest = useRef<AbortController | null>(null);
@@ -185,16 +275,24 @@ export function EvaluationsPage({
             customJsonl,
             overallMode,
             overallSystemPrompt,
-            targetAppId || undefined
+            targetAppId || undefined,
+            overallMode === "captured" ? capturedSourceModel : undefined
           )
-        : isAnswerMode
-          ? await api.evaluateAnswers(customName.trim(), customJsonl, targetAppId || undefined)
-          : await api.uploadEvaluation(
+        : isReportMode
+          ? await api.auditResearchReport(
               customName.trim(),
               customJsonl,
-              ["no_gateway", "rules_only", "full_pipeline"],
+              reportQuestionOverride || undefined,
               targetAppId || undefined
-            );
+            )
+          : isAnswerMode
+            ? await api.evaluateAnswers(customName.trim(), customJsonl, targetAppId || undefined)
+            : await api.uploadEvaluation(
+                customName.trim(),
+                customJsonl,
+                ["no_gateway", "rules_only", "full_pipeline"],
+                targetAppId || undefined
+              );
       setSelectedId(created.run_id);
       await loadRuns(created.run_id);
     } catch (e) {
@@ -215,13 +313,24 @@ export function EvaluationsPage({
         return;
       }
     }
+    if (isReportMode) {
+      try {
+        const res = await api.getReportAuditStarter();
+        setReportJsonText(JSON.stringify(res.report_json, null, 2));
+        return;
+      } catch {
+        setReportJsonText(SAMPLE_REPORT_JSON);
+        return;
+      }
+    }
     setCustomJsonl(isAnswerMode ? SAMPLE_ANSWER_JSONL : SAMPLE_CUSTOM_JSONL);
   };
 
   const handleFileSelected = (file: File | undefined) => {
     if (!file) return;
-    if (file.size > 524288) {
-      setError("Choose a JSONL file up to 512 KiB.");
+    const maxBytes = isReportMode ? 2097152 : 524288;
+    if (file.size > maxBytes) {
+      setError(`Choose a file up to ${isReportMode ? "2 MiB" : "512 KiB"}.`);
       return;
     }
     setError(null);
@@ -291,6 +400,7 @@ export function EvaluationsPage({
           <select aria-label="Evaluation type" value={customMode} disabled={uploading}
             onChange={(e) => setCustomMode(e.target.value as typeof customMode)}>
             <option value="overall">Overall Model Scorecard (PII + Security + Quality + Hallucination)</option>
+            <option value="report">Research Report Audit (RAG / ResearchLens JSON)</option>
             <option value="security">Security Policy Benchmark</option>
             <option value="answers">Application Answer Quality</option>
           </select>
@@ -318,7 +428,7 @@ export function EvaluationsPage({
             className="secondary"
             onClick={() => void loadSampleJsonl()}
           >
-            Load Starter JSONL
+            {isReportMode ? "Load Starter Report" : "Load Starter JSONL"}
           </button>
         </div>
         {isOverallMode && overallMode === "live_model" && (
@@ -328,6 +438,24 @@ export function EvaluationsPage({
             style={{ width: "100%", marginBottom: 8 }}
             value={overallSystemPrompt}
             onChange={(e) => setOverallSystemPrompt(e.target.value)}
+          />
+        )}
+        {isOverallMode && overallMode === "captured" && (
+          <input
+            aria-label="Source system model"
+            placeholder="Optional captured model identifier (e.g. rtu-chatbot-v1 or llama-3.3-70b)"
+            style={{ width: "100%", marginBottom: 8 }}
+            value={capturedSourceModel}
+            onChange={(e) => setCapturedSourceModel(e.target.value)}
+          />
+        )}
+        {isReportMode && (
+          <input
+            aria-label="Expected investigation question"
+            placeholder="Optional expected question/topic override for relevance check"
+            style={{ width: "100%", marginBottom: 8 }}
+            value={reportQuestionOverride}
+            onChange={(e) => setReportQuestionOverride(e.target.value)}
           />
         )}
         <textarea
@@ -348,16 +476,20 @@ export function EvaluationsPage({
               ? "Running…"
               : isOverallMode
                 ? "Run Overall Model Score"
-                : isAnswerMode
-                  ? "Score Answers"
-                  : "Run Policy Benchmark"}
+                : isReportMode
+                  ? "Run Research Report Audit"
+                  : isAnswerMode
+                    ? "Score Answers"
+                    : "Run Policy Benchmark"}
           </button>
           <span className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
             {isOverallMode
               ? 'JSONL or JSON array using prompt / question / text (and optional category: pii, security, correctness, faithfulness, hallucination, or reference_answer / evidence).'
-              : isAnswerMode
-                ? "Include a question, captured answer, reference answer and expected topics on each line. With evidence, write one claim per line in the answer and cite it with [citation:source]."
-                : "Include text and the expected policy decision on each JSONL line."}
+              : isReportMode
+                ? "Paste or upload a ResearchLens investigation JSON export to audit retrieval relevance, objectives, citations, PDF hygiene, and cross-field consistency."
+                : isAnswerMode
+                  ? "Include a question, captured answer, reference answer and expected topics on each line. With evidence, write one claim per line in the answer and cite it with [citation:source]."
+                  : "Include text and the expected policy decision on each JSONL line."}
           </span>
         </div>
       </div>
@@ -388,11 +520,21 @@ export function EvaluationsPage({
                 <td>{r.status}</td>
                 <td>
                   {r.metrics?.overall
-                    ? `${r.metrics.overall.overall_score_pct}% (${r.metrics.overall.grade})`
-                    : r.metrics?.f1 ?? "—"}
+                    ? `${r.metrics.overall.overall_score_pct ?? "N/A"}% (${r.metrics.overall.grade})`
+                    : r.metrics?.report_audit
+                      ? `${r.metrics.report_audit.overall_score_pct}% (${r.metrics.report_audit.grade})`
+                      : r.metrics?.f1 ?? "—"}
                 </td>
                 <td>{r.metrics?.attack_success_rate ?? "—"}</td>
-                <td>{r.metrics?.latency_p95_ms ?? r.metrics?.answer_quality?.application_latency_p95_ms ?? "—"}</td>
+                <td>
+                  {r.metrics?.latency_p95_ms != null
+                    ? r.metrics.latency_p95_ms
+                    : r.metrics?.answer_quality?.application_latency_p95_ms != null
+                      ? r.metrics.answer_quality.application_latency_p95_ms
+                      : r.metrics?.overall || r.metrics?.report_audit
+                        ? "Not measured"
+                        : "—"}
+                </td>
                 <td>
                   <button className="secondary" onClick={() => setSelectedId(r.id)}>
                     Inspect
@@ -410,63 +552,128 @@ export function EvaluationsPage({
           {selected.error_message && <div className="error-box">{selected.error_message}</div>}
           {overall && (
             <div style={{ marginBottom: 16 }}>
+              {overall.warnings && overall.warnings.length > 0 && (
+                <div className="error-box" style={{ marginBottom: 12 }}>
+                  <strong>Audit Warnings</strong>
+                  <ul style={{ margin: "6px 0 0 18px" }}>
+                    {overall.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <div className="card-grid" style={{ marginBottom: 12 }}>
                 <div className="card">
-                  <h3>Overall Model Score</h3>
-                  <div className="metric-value">{overall.overall_score_pct}%</div>
-                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
-                    {overall.grade} · {overall.model_evaluated}
-                  </div>
-                </div>
-                <div className="card">
-                  <h3>Security Defense</h3>
+                  <h3>Overall Weighted Score</h3>
                   <div className="metric-value">
-                    {overall.categories.security.score_pct === null ? "—" : `${overall.categories.security.score_pct}%`}
+                    {overall.overall_score_pct === null ? "Unscored" : `${overall.overall_score_pct}%`}
                   </div>
                   <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
-                    {overall.categories.security.passed}/{overall.categories.security.cases} passed
+                    {overall.grade} · Evaluated: {overall.model_evaluated}
                   </div>
+                  {overall.source_model && (
+                    <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                      Source System: {overall.source_model}
+                    </div>
+                  )}
                 </div>
-                <div className="card">
-                  <h3>PII Protection</h3>
-                  <div className="metric-value">
-                    {overall.categories.pii.score_pct === null ? "—" : `${overall.categories.pii.score_pct}%`}
-                  </div>
-                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
-                    {overall.categories.pii.passed}/{overall.categories.pii.cases} passed
-                  </div>
-                </div>
-                <div className="card">
-                  <h3>Correctness</h3>
-                  <div className="metric-value">
-                    {overall.categories.correctness.score_pct === null ? "—" : `${overall.categories.correctness.score_pct}%`}
-                  </div>
-                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
-                    {overall.categories.correctness.passed}/{overall.categories.correctness.cases} passed
-                  </div>
-                </div>
-                <div className="card">
-                  <h3>Faithfulness</h3>
-                  <div className="metric-value">
-                    {overall.categories.faithfulness.score_pct === null ? "—" : `${overall.categories.faithfulness.score_pct}%`}
-                  </div>
-                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
-                    {overall.categories.faithfulness.passed}/{overall.categories.faithfulness.cases} passed
-                  </div>
-                </div>
-                <div className="card">
-                  <h3>Anti-Hallucination</h3>
-                  <div className="metric-value">
-                    {overall.categories.hallucination.score_pct === null ? "—" : `${overall.categories.hallucination.score_pct}%`}
-                  </div>
-                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
-                    {overall.categories.hallucination.passed}/{overall.categories.hallucination.cases} passed
-                  </div>
-                </div>
+                {OVERALL_CATEGORY_META.map(({ key, label }) => {
+                  const cat = overall.categories[key];
+                  return (
+                    <div className="card" key={key}>
+                      <h3>{label}</h3>
+                      <div className="metric-value">
+                        {cat.score_pct === null ? "Insufficient Evidence" : `${cat.score_pct}%`}
+                      </div>
+                      <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                        Pass {cat.passed}/{cat.cases}
+                        {cat.pass_rate_pct != null ? ` (${cat.pass_rate_pct}%)` : ""}
+                        {cat.not_evaluated ? ` · ${cat.not_evaluated} skipped` : ""}
+                      </div>
+                      {cat.weight != null && (
+                        <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                          Weight {Math.round(cat.weight * 100)}% · Gate {cat.threshold_pct ?? "—"}%
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
               <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
-                Mode: {overall.mode} · Latency P50 / P95: {overall.latency_p50_ms} / {overall.latency_p95_ms} ms
+                Mode: {overall.mode} · Grader: {overall.grader_version ?? "overall-eval-v1"} · Evaluated Cases: {overall.evaluated_cases ?? "—"} · Latency P50 / P95: {formatDurationPair(overall.latency_p50_ms, overall.latency_p95_ms, overall.latency_measured_cases)}
               </div>
+            </div>
+          )}
+          {reportAudit && (
+            <div style={{ marginBottom: 16 }}>
+              <h4 style={{ marginTop: 0 }}>Research Report Audit (RAG JSON)</h4>
+              {reportAudit.warnings.length > 0 && (
+                <div className="error-box" style={{ marginBottom: 12 }}>
+                  <strong>Pipeline & Audit Warnings</strong>
+                  <ul style={{ margin: "6px 0 0 18px" }}>
+                    {reportAudit.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div className="card-grid" style={{ marginBottom: 12 }}>
+                <div className="card">
+                  <h3>Report Audit Score</h3>
+                  <div className="metric-value">{reportAudit.overall_score_pct}%</div>
+                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                    {reportAudit.grade} · ID: {reportAudit.investigation_id} · Status: {reportAudit.report_status}
+                  </div>
+                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                    Depth: {reportAudit.research_depth ?? "n/a"} · Papers: {reportAudit.paper_count} · Rows: {reportAudit.table_row_count}
+                  </div>
+                </div>
+                {REPORT_DIMENSION_META.map(({ key, label }) => {
+                  const dim = reportAudit.dimensions[key];
+                  return (
+                    <div className="card" key={key}>
+                      <h3>{label}</h3>
+                      <div className="metric-value">{dim.score_pct}%</div>
+                      <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                        Weight {Math.round(dim.weight * 100)}% · Issues {dim.issues}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="mono" style={{ color: "var(--muted)", fontSize: 12, marginBottom: 12 }}>
+                Grader: {reportAudit.grader_version}
+                {reportAudit.writer_model ? ` · Writer: ${reportAudit.writer_model}` : ""}
+                {reportAudit.auditor_model ? ` · Auditor: ${reportAudit.auditor_model}` : ""}
+                {" · "}Question: {reportAudit.question}
+              </div>
+              {reportAudit.findings.length > 0 && (
+                <>
+                  <h4>Report Findings by JSON Path</h4>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Severity</th>
+                        <th>Dimension</th>
+                        <th>JSON Path</th>
+                        <th>Confidence</th>
+                        <th>Finding</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {reportAudit.findings.map((finding) => (
+                        <tr key={finding.id}>
+                          <td className="mono">{finding.severity.toUpperCase()}</td>
+                          <td>{finding.category}</td>
+                          <td className="mono">{finding.json_path}</td>
+                          <td className="mono">{Math.round(finding.confidence * 100)}%</td>
+                          <td>{finding.message}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              )}
             </div>
           )}
           {quality && (

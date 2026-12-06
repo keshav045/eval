@@ -263,7 +263,8 @@ export class GuardAIApi {
     jsonlContent: string,
     mode: "live_model" | "captured",
     systemPrompt?: string,
-    applicationId?: string
+    applicationId?: string,
+    sourceModel?: string
   ): Promise<EvaluationUploadResponse> {
     return this.request<EvaluationUploadResponse>("/v1/evaluations/overall", {
       method: "POST",
@@ -272,6 +273,28 @@ export class GuardAIApi {
         jsonl_content: jsonlContent,
         mode,
         system_prompt: systemPrompt?.trim() || undefined,
+        source_model: sourceModel?.trim() || undefined,
+        application_id: applicationId || undefined,
+      }),
+    });
+  }
+
+  getReportAuditStarter(): Promise<{ report_json: Record<string, unknown> }> {
+    return this.request<{ report_json: Record<string, unknown> }>("/v1/evaluations/report-audit/starter");
+  }
+
+  auditResearchReport(
+    datasetName: string,
+    reportJson: Record<string, unknown> | string,
+    expectedQuestion?: string,
+    applicationId?: string
+  ): Promise<EvaluationUploadResponse> {
+    return this.request<EvaluationUploadResponse>("/v1/evaluations/report-audit", {
+      method: "POST",
+      body: JSON.stringify({
+        dataset_name: datasetName,
+        report_json: reportJson,
+        expected_question: expectedQuestion?.trim() || undefined,
         application_id: applicationId || undefined,
       }),
     });
