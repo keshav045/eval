@@ -39,9 +39,12 @@ services:
       CORS_ORIGINS: "[]"
       # Caddy is the only published service and rebuilds incoming forwarding headers.
       FORWARDED_ALLOW_IPS: "*"
-      PROMPT_CLASSIFIER_BACKEND: auto
+      PROMPT_CLASSIFIER_BACKEND: ${PROMPT_CLASSIFIER_BACKEND:-auto}
+      ONNX_MODEL_PATH: ${ONNX_MODEL_PATH:-}
       MODEL_ALLOW_REMOTE_DOWNLOAD: "false"
-      LLM_PROVIDER: mock
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
       FAIL_CLOSED: "true"
       LOG_RAW_PROMPTS: "false"
       ALLOW_PUBLIC_REGISTRATION: ${ALLOW_PUBLIC_REGISTRATION:-false}
@@ -53,6 +56,8 @@ services:
       SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
       SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
       SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
+    volumes:
+      - ./artifacts/models:/app/artifacts/models:ro
     networks:
       - web
       - data

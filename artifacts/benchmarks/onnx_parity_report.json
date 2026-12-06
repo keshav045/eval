@@ -2,9 +2,9 @@
   "model_id": "meta-llama/Llama-Prompt-Guard-2-22M",
   "revision": "11614a155199674a0a95e6602d6ab0417b790ed0",
   "artifacts": {
-    "onnx_fp32_path": "C:/Users/krish/OneDrive/Desktop/latest thing/GuardAI/artifacts/models/prompt_guard_22m.onnx",
+    "onnx_fp32_path": "artifacts/models/prompt_guard_22m.onnx",
     "onnx_fp32_mb": 271.05,
-    "onnx_int8_path": "C:/Users/krish/OneDrive/Desktop/latest thing/GuardAI/artifacts/models/prompt_guard_22m.int8.onnx",
+    "onnx_int8_path": "artifacts/models/prompt_guard_22m.int8.onnx",
     "onnx_int8_mb": 227.12
   },
   "pytorch_cpu": {

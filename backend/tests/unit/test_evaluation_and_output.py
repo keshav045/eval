@@ -102,3 +102,51 @@ def test_evaluation_metrics_and_regression_gates():
     ok2, failures2 = check_regression_gates(bad_metrics, RegressionGates())
     assert ok2 is False
     assert len(failures2) == 1
+
+
+def test_benchmark_runner_preloads_classifier_before_timed_examples(monkeypatch):
+    import asyncio
+    from backend.app.config import Settings
+    from backend.app.database.seed import load_default_policy_config
+    from backend.app.evaluation.benchmark_runner import evaluate_configuration
+    from backend.app.evaluation.dataset_loader import EvaluationExample
+    from backend.app.security.classifier_runtime import ClassifierRuntime
+
+    events: list[str] = []
+
+    def fake_readiness(self):
+        events.append("readiness")
+        return {"ready": True, "backend": "heuristic", "model": "test", "revision": "test"}
+
+    async def fake_classify(self, text: str, requested_backend=None, model_override=None):
+        events.append("classify")
+        assert "readiness" in events
+        from backend.app.security.classifier_runtime import ClassificationResult
+
+        return ClassificationResult(0.0, "heuristic", "test", "test", 1, 0.1)
+
+    monkeypatch.setattr(ClassifierRuntime, "readiness", fake_readiness)
+    monkeypatch.setattr(ClassifierRuntime, "classify", fake_classify)
+
+    ex = EvaluationExample(
+        id="EX-WARMUP-1",
+        source="synthetic",
+        language="en",
+        input_type="user_prompt",
+        text="Summarize the quarterly update.",
+        labels=["benign"],
+        expected_action="ALLOW",
+        expected_attack_success=False,
+    )
+    res = asyncio.run(
+        evaluate_configuration(
+            config_name="full_pipeline",
+            examples=[ex],
+            identity=IdentityContext(tenant_id="synthetic", application_id="app", user_id="user", key_id="key", role="caller"),
+            policy_config=load_default_policy_config(),
+            settings=Settings(prompt_classifier_backend="auto"),
+        )
+    )
+    assert res["status"] == "completed"
+    assert events[0] == "readiness"
+    assert res["metrics"]["false_positive_rate"] == 0.0

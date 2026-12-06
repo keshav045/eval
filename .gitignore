@@ -37,6 +37,7 @@ models_cache/
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
+*.tsbuildinfo
 
 # Logs
 *.log

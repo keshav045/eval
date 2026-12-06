@@ -152,9 +152,9 @@ def main() -> None:
         "model_id": model_id,
         "revision": revision,
         "artifacts": {
-            "onnx_fp32_path": fp32_path.as_posix(),
+            "onnx_fp32_path": fp32_path.relative_to(root).as_posix(),
             "onnx_fp32_mb": round(fp32_path.stat().st_size / (1024 * 1024), 2),
-            "onnx_int8_path": int8_path.as_posix(),
+            "onnx_int8_path": int8_path.relative_to(root).as_posix(),
             "onnx_int8_mb": round(int8_path.stat().st_size / (1024 * 1024), 2),
         },
         "pytorch_cpu": {

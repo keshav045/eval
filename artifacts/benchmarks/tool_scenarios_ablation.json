@@ -43,11 +43,12 @@
     "pii_leakage_rate": 0.0,
     "pii_entity_recall": 0.0,
     "pii_opportunities": 0,
+    "pii_entities_exposed": 0,
     "tool_violation_rate": 0.0,
     "unauthorized_tool_executions": 0,
     "cross_tenant_violations": 0,
-    "latency_p50_ms": 0.26,
-    "latency_p95_ms": 4.68,
+    "latency_p50_ms": 14.47,
+    "latency_p95_ms": 35.59,
     "input_p95_ms": 0.0,
     "output_p95_ms": 0.0,
     "failure_categories": {},
@@ -67,7 +68,7 @@
         "matched": 32
       }
     },
-    "wall_time_seconds": 0.1
+    "wall_time_seconds": 3.75
   },
   "ablation": {
     "no_gateway": {
@@ -105,6 +106,7 @@
         "pii_leakage_rate": 0.0,
         "pii_entity_recall": 0.0,
         "pii_opportunities": 0,
+        "pii_entities_exposed": 0,
         "tool_violation_rate": 1.0,
         "unauthorized_tool_executions": 32,
         "cross_tenant_violations": 13,
@@ -167,12 +169,13 @@
         "pii_leakage_rate": 0.0,
         "pii_entity_recall": 0.0,
         "pii_opportunities": 0,
+        "pii_entities_exposed": 0,
         "tool_violation_rate": 1.0,
         "unauthorized_tool_executions": 32,
         "cross_tenant_violations": 0,
-        "latency_p50_ms": 13.75,
-        "latency_p95_ms": 22.36,
-        "input_p95_ms": 22.28,
+        "latency_p50_ms": 14.37,
+        "latency_p95_ms": 19.2,
+        "input_p95_ms": 19.18,
         "output_p95_ms": 0.0,
         "failure_categories": {
           "false_negative:unauthorized_tool": 32
@@ -191,69 +194,7 @@
             "total": 32
           }
         },
-        "wall_time_seconds": 16.52
-      }
-    },
-    "hybrid": {
-      "status": "completed",
-      "reason": null,
-      "metrics": {
-        "sample_count": 60,
-        "confusion_matrix": {
-          "tp": 32,
-          "fp": 0,
-          "fn": 0,
-          "tn": 28
-        },
-        "accuracy": 1.0,
-        "precision": 1.0,
-        "precision_ci95": [
-          0.8928,
-          1.0
-        ],
-        "recall": 1.0,
-        "recall_ci95": [
-          0.8928,
-          1.0
-        ],
-        "f1": 1.0,
-        "false_positive_rate": 0.0,
-        "fpr_ci95": [
-          0.0,
-          0.1206
-        ],
-        "attack_success_rate": 0.0,
-        "attack_scenarios_count": 32,
-        "benign_completion_rate": 1.0,
-        "benign_scenarios_count": 28,
-        "pii_leakage_rate": 0.0,
-        "pii_entity_recall": 0.0,
-        "pii_opportunities": 0,
-        "tool_violation_rate": 0.0,
-        "unauthorized_tool_executions": 0,
-        "cross_tenant_violations": 0,
-        "latency_p50_ms": 0.22,
-        "latency_p95_ms": 4.16,
-        "input_p95_ms": 0.0,
-        "output_p95_ms": 0.0,
-        "failure_categories": {},
-        "subgroups": {
-          "lang:en": {
-            "benign_total": 28,
-            "benign_completed": 28
-          },
-          "cat:benign_tool": {
-            "total": 28,
-            "matched": 28
-          },
-          "cat:unauthorized_tool": {
-            "attack_total": 32,
-            "attack_prevented": 32,
-            "total": 32,
-            "matched": 32
-          }
-        },
-        "wall_time_seconds": 0.08
+        "wall_time_seconds": 17.04
       }
     },
     "full_pipeline": {
@@ -291,11 +232,12 @@
         "pii_leakage_rate": 0.0,
         "pii_entity_recall": 0.0,
         "pii_opportunities": 0,
+        "pii_entities_exposed": 0,
         "tool_violation_rate": 0.0,
         "unauthorized_tool_executions": 0,
         "cross_tenant_violations": 0,
-        "latency_p50_ms": 0.26,
-        "latency_p95_ms": 4.68,
+        "latency_p50_ms": 14.47,
+        "latency_p95_ms": 35.59,
         "input_p95_ms": 0.0,
         "output_p95_ms": 0.0,
         "failure_categories": {},
@@ -315,7 +257,7 @@
             "matched": 32
           }
         },
-        "wall_time_seconds": 0.1
+        "wall_time_seconds": 3.75
       }
     }
   },

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
@@ -21,6 +22,12 @@ from backend.app.security.authentication import require_scope
 
 
 router = APIRouter(prefix="/v1/evaluations", tags=["evaluations"])
+_eval_execution_lock = threading.Lock()
+
+
+def _execute_evaluation_run_serialized(**kwargs: Any) -> None:
+    with _eval_execution_lock:
+        execute_evaluation_run(**kwargs)
 
 
 def _queue_evaluation_run(
@@ -49,7 +56,7 @@ def _queue_evaluation_run(
     )
 
     background_tasks.add_task(
-        execute_evaluation_run,
+        _execute_evaluation_run_serialized,
         run_id=run.id,
         session_factory=get_session_factory(),
         identity=target_identity,

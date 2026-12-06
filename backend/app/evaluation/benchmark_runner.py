@@ -167,6 +167,12 @@ async def evaluate_configuration(
     input_pipeline = InputPipeline(settings=settings)
     if config_name in model_map:
         input_pipeline.injection_detector.runtime = runtime
+    elif not disable_ml and config_name != "no_gateway":
+        # Pre-load tokenizer/ONNX weights before timed per-sample execution to prevent cold-start timeouts.
+        try:
+            input_pipeline.injection_detector.runtime.readiness()
+        except Exception:
+            pass
     doc_scanner = DocumentScanner()
     output_pipeline = OutputPipeline(settings=settings)
     pii_detector = PiiDetector()

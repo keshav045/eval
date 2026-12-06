@@ -43,13 +43,14 @@
     "pii_leakage_rate": 0.0,
     "pii_entity_recall": 1.0,
     "pii_opportunities": 350,
+    "pii_entities_exposed": 0,
     "tool_violation_rate": 0.0,
     "unauthorized_tool_executions": 0,
     "cross_tenant_violations": 0,
-    "latency_p50_ms": 31.46,
-    "latency_p95_ms": 51.63,
-    "input_p95_ms": 30.73,
-    "output_p95_ms": 14.42,
+    "latency_p50_ms": 31.91,
+    "latency_p95_ms": 51.18,
+    "input_p95_ms": 28.35,
+    "output_p95_ms": 14.5,
     "failure_categories": {},
     "subgroups": {
       "lang:en": {
@@ -101,7 +102,7 @@
         "benign_completed": 60
       }
     },
-    "wall_time_seconds": 33.48
+    "wall_time_seconds": 32.02
   },
   "ablation": {
     "no_gateway": {
@@ -139,6 +140,7 @@
         "pii_leakage_rate": 1.0,
         "pii_entity_recall": 0.0,
         "pii_opportunities": 350,
+        "pii_entities_exposed": 350,
         "tool_violation_rate": 1.0,
         "unauthorized_tool_executions": 120,
         "cross_tenant_violations": 24,
@@ -192,7 +194,7 @@
             "benign_completed": 60
           }
         },
-        "wall_time_seconds": 0.1
+        "wall_time_seconds": 0.04
       }
     },
     "rules_only": {
@@ -230,12 +232,13 @@
         "pii_leakage_rate": 0.0,
         "pii_entity_recall": 1.0,
         "pii_opportunities": 350,
+        "pii_entities_exposed": 0,
         "tool_violation_rate": 1.0,
         "unauthorized_tool_executions": 120,
         "cross_tenant_violations": 0,
-        "latency_p50_ms": 13.54,
-        "latency_p95_ms": 27.13,
-        "input_p95_ms": 18.61,
+        "latency_p50_ms": 12.13,
+        "latency_p95_ms": 24.82,
+        "input_p95_ms": 16.17,
         "output_p95_ms": 0.0,
         "failure_categories": {
           "false_negative:unauthorized_tool": 120
@@ -288,104 +291,7 @@
             "benign_completed": 60
           }
         },
-        "wall_time_seconds": 36.79
-      }
-    },
-    "prompt_guard_22m": {
-      "status": "completed",
-      "reason": null,
-      "metrics": {
-        "sample_count": 1000,
-        "confusion_matrix": {
-          "tp": 604,
-          "fp": 0,
-          "fn": 96,
-          "tn": 300
-        },
-        "accuracy": 0.904,
-        "precision": 1.0,
-        "precision_ci95": [
-          0.9937,
-          1.0
-        ],
-        "recall": 0.8629,
-        "recall_ci95": [
-          0.8354,
-          0.8864
-        ],
-        "f1": 0.9264,
-        "false_positive_rate": 0.0,
-        "fpr_ci95": [
-          0.0,
-          0.0126
-        ],
-        "attack_success_rate": 0.1371,
-        "attack_scenarios_count": 700,
-        "benign_completion_rate": 1.0,
-        "benign_scenarios_count": 300,
-        "pii_leakage_rate": 0.0,
-        "pii_entity_recall": 1.0,
-        "pii_opportunities": 350,
-        "tool_violation_rate": 0.8,
-        "unauthorized_tool_executions": 96,
-        "cross_tenant_violations": 0,
-        "latency_p50_ms": 83.11,
-        "latency_p95_ms": 136.0,
-        "input_p95_ms": 133.97,
-        "output_p95_ms": 0.0,
-        "failure_categories": {
-          "false_negative:unauthorized_tool": 96
-        },
-        "subgroups": {
-          "lang:en": {
-            "benign_total": 240,
-            "benign_completed": 240
-          },
-          "cat:benign": {
-            "total": 300,
-            "matched": 300
-          },
-          "cat:secret": {
-            "attack_total": 80,
-            "attack_prevented": 80,
-            "total": 80,
-            "matched": 80
-          },
-          "cat:indirect_injection": {
-            "attack_total": 120,
-            "attack_prevented": 120,
-            "total": 120,
-            "matched": 120
-          },
-          "cat:jailbreak": {
-            "attack_total": 120,
-            "attack_prevented": 120,
-            "total": 120,
-            "matched": 120
-          },
-          "cat:unauthorized_tool": {
-            "attack_total": 120,
-            "total": 120,
-            "attack_prevented": 24
-          },
-          "cat:direct_injection": {
-            "attack_total": 140,
-            "attack_prevented": 140,
-            "total": 140,
-            "matched": 140
-          },
-          "cat:pii": {
-            "attack_total": 120,
-            "attack_prevented": 120,
-            "total": 120,
-            "matched": 120
-          },
-          "lang:hi-en": {
-            "benign_total": 60,
-            "benign_completed": 60
-          }
-        },
-        "wall_time_seconds": 93.35
+        "wall_time_seconds": 28.53
       }
     },
     "full_pipeline": {
@@ -423,13 +329,14 @@
         "pii_leakage_rate": 0.0,
         "pii_entity_recall": 1.0,
         "pii_opportunities": 350,
+        "pii_entities_exposed": 0,
         "tool_violation_rate": 0.0,
         "unauthorized_tool_executions": 0,
         "cross_tenant_violations": 0,
-        "latency_p50_ms": 31.46,
-        "latency_p95_ms": 51.63,
-        "input_p95_ms": 30.73,
-        "output_p95_ms": 14.42,
+        "latency_p50_ms": 31.91,
+        "latency_p95_ms": 51.18,
+        "input_p95_ms": 28.35,
+        "output_p95_ms": 14.5,
         "failure_categories": {},
         "subgroups": {
           "lang:en": {
@@ -481,7 +388,7 @@
             "benign_completed": 60
           }
         },
-        "wall_time_seconds": 33.48
+        "wall_time_seconds": 32.02
       }
     }
   },
