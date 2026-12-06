@@ -1,0 +1,59 @@
+name: GuardAI CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  backend-tests-and-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu "$(grep '^torch==' requirements.txt)"
+          pip install -r requirements.txt
+
+      - name: Run Alembic migrations
+        env:
+          DATABASE_URL: sqlite:///./ci_guardai.db
+        run: |
+          alembic upgrade head
+          alembic check
+
+      - name: Run unit, integration, security, and performance tests
+        env:
+          APP_ENV: test
+          PROMPT_CLASSIFIER_BACKEND: heuristic
+          LLM_PROVIDER: mock
+        run: pytest backend/tests -v --cov=backend/app
+
+      - name: Run benchmark regression gate on held-out test split
+        env:
+          APP_ENV: test
+          PROMPT_CLASSIFIER_BACKEND: heuristic
+          LLM_PROVIDER: mock
+        run: python -m scripts.check_regression --split test --max-samples 400
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install and build React dashboard
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build

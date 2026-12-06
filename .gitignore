@@ -1,0 +1,42 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Environments & local databases
+.env
+.env.local
+.env.production
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Temporary verification & editor files
+.guardai-*
+.pytest-verify-*
+.vscode/
+.coverage.*
+
+# Models & caches
+.cache/
+models_cache/
+*.onnx
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Logs
+*.log

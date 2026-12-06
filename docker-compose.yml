@@ -1,0 +1,80 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: guardai
+      POSTGRES_USER: guardai
+      POSTGRES_PASSWORD: guardai_dev_password
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - guardai_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U guardai -d guardai"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-bookworm
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      APP_ENV: integration
+      DATABASE_URL: postgresql+psycopg://guardai:guardai_dev_password@postgres:5432/guardai
+      REDIS_URL: redis://redis:6379/0
+      PROMPT_CLASSIFIER_BACKEND: auto
+      LLM_PROVIDER: mock
+      FAIL_CLOSED: "true"
+      LOG_RAW_PROMPTS: "false"
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  eval-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      APP_ENV: integration
+      DATABASE_URL: postgresql+psycopg://guardai:guardai_dev_password@postgres:5432/guardai
+      PROMPT_CLASSIFIER_BACKEND: auto
+    command: ["python", "-m", "backend.app.evaluation.benchmark_runner", "--split", "validation", "--output", "artifacts/benchmarks/docker_benchmark.json"]
+    volumes:
+      - ./artifacts:/app/artifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: ["eval"]
+
+  frontend:
+    image: node:22-alpine
+    working_dir: /app/frontend
+    environment:
+      GUARDAI_API_TARGET: http://api:8000
+    volumes:
+      - ./frontend:/app/frontend
+      - guardai_node_modules:/app/frontend/node_modules
+    ports:
+      - "127.0.0.1:5173:5173"
+    command: ["sh", "-c", "npm ci && npm run dev -- --host 0.0.0.0"]
+    depends_on:
+      - api
+
+volumes:
+  guardai_pgdata:
+  guardai_node_modules:

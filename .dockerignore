@@ -1,0 +1,14 @@
+.git
+.venv
+.pytest_cache
+.coverage
+.guardai-*
+.pytest-verify-*
+**/.env*
+**/__pycache__
+**/node_modules
+**/dist
+artifacts
+*.log
+*.db
+*.db-*

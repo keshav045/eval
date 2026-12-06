@@ -1,0 +1,15 @@
+{$GUARDAI_DOMAIN} {
+	root * /srv
+	encode zstd gzip
+
+	route {
+		@private path /v1/workspaces/register /v1/metrics/prometheus
+		respond @private 404
+
+		@api path /v1/* /health /ready /docs /docs/* /redoc /openapi.json
+		reverse_proxy @api api:8000
+
+		try_files {path} /index.html
+		file_server
+	}
+}

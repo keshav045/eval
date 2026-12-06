@@ -1,0 +1,97 @@
+name: guardai-production
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: guardai
+      POSTGRES_USER: guardai
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.production}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "guardai", "-d", "guardai"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7-bookworm
+    restart: unless-stopped
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  api:
+    build: .
+    restart: unless-stopped
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://guardai:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.production}@postgres:5432/guardai
+      REDIS_URL: redis://redis:6379/0
+      CORS_ORIGINS: "[]"
+      # Caddy is the only published service and rebuilds incoming forwarding headers.
+      FORWARDED_ALLOW_IPS: "*"
+      PROMPT_CLASSIFIER_BACKEND: auto
+      MODEL_ALLOW_REMOTE_DOWNLOAD: "false"
+      LLM_PROVIDER: mock
+      FAIL_CLOSED: "true"
+      LOG_RAW_PROMPTS: "false"
+      ALLOW_PUBLIC_REGISTRATION: ${ALLOW_PUBLIC_REGISTRATION:-false}
+      PROMETHEUS_TOKEN: ${PROMETHEUS_TOKEN:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+      SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
+    networks:
+      - web
+      - data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/ready"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+    stop_grace_period: 60s
+
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    environment:
+      GUARDAI_DOMAIN: ${GUARDAI_DOMAIN:?Set GUARDAI_DOMAIN in .env.production}
+    ports:
+      - "${GUARDAI_BIND_IP:-127.0.0.1}:80:80"
+      - "${GUARDAI_BIND_IP:-127.0.0.1}:443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - web
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  web:
+  data:
+    internal: true
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:

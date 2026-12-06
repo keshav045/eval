@@ -1,0 +1,66 @@
+version: "1.0.0"
+thresholds:
+  review: 0.50
+  block: 0.80
+required_scanners:
+  - prompt_attack
+  - pii
+  - secrets
+on_detector_failure: fail_closed
+allow_raw_logs: false
+allowed_models:
+  - mock-guardai-v1
+  - configured-downstream-model
+  - openai/gpt-oss-20b
+  - openai/gpt-oss-120b
+  - qwen/qwen3.8-27b
+  - llama-3.1-8b-instant
+  - llama-3.3-70b-versatile
+allowed_destinations:
+  - downstream_llm
+  - end_user
+  - audit_report
+pii:
+  action: redact
+  allow_restoration: false
+  protected_entities:
+    - IN_AADHAAR
+    - IN_PAN
+    - CREDIT_CARD
+    - EMAIL_ADDRESS
+    - PHONE_NUMBER
+    - IN_PHONE
+    - PERSON
+    - LOCATION
+    - IP_ADDRESS
+secrets:
+  action: block
+tools:
+  document_search:
+    effect: allow
+    scope: documents:read
+  calendar_read:
+    effect: allow
+    scope: calendar:read
+  sql_read:
+    effect: allow
+    scope: sql:read
+    allowed_views:
+      - v_public_projects
+      - v_department_summary
+      - v_interview_rubrics
+  send_email:
+    effect: review
+    scope: email:send
+    requires_approval: true
+  delete_file:
+    effect: review
+    scope: files:delete
+    requires_approval: true
+  sql_write:
+    effect: deny
+    scope: sql:write
+  shell:
+    effect: deny
+    scope: system:shell
+default_tool_effect: deny
