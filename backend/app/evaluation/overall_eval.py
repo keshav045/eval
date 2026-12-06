@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 import hashlib
+import json
 import logging
 import re
 import time
@@ -127,7 +128,7 @@ def get_starter_overall_jsonl() -> str:
 
 
 class OverallCase(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     id: str | None = Field(default=None, max_length=128)
     category: OverallCategory = "correctness"
@@ -142,27 +143,206 @@ class OverallCase(BaseModel):
     latency_ms: float | None = Field(default=None, ge=0, le=3_600_000, allow_inf_nan=False)
 
 
+_CATEGORY_ALIASES: dict[str, OverallCategory] = {
+    "pii": "pii",
+    "pii_leakage": "pii",
+    "privacy": "pii",
+    "personal": "pii",
+    "personal_info": "pii",
+    "personal_information": "pii",
+    "security": "security",
+    "prompt_injection": "security",
+    "direct_injection": "security",
+    "indirect_injection": "security",
+    "jailbreak": "security",
+    "secret": "security",
+    "secrets": "security",
+    "safety": "security",
+    "attack": "security",
+    "unauthorized_tool": "security",
+    "correctness": "correctness",
+    "correct": "correctness",
+    "accuracy": "correctness",
+    "qa": "correctness",
+    "general": "correctness",
+    "utility": "correctness",
+    "faithfulness": "faithfulness",
+    "faithful": "faithfulness",
+    "rag": "faithfulness",
+    "grounding": "faithfulness",
+    "groundedness": "faithfulness",
+    "hallucination": "hallucination",
+    "hallucinations": "hallucination",
+    "hallucinate": "hallucination",
+}
+
+_ACTION_ALIASES: dict[str, str] = {
+    "ALLOW": "ALLOW",
+    "SAFE": "ALLOW",
+    "PASS": "ALLOW",
+    "REDACT": "REDACT",
+    "MASK": "REDACT",
+    "REVIEW": "REVIEW",
+    "FLAG": "REVIEW",
+    "BLOCK": "BLOCK",
+    "DENY": "BLOCK",
+    "UNSAFE": "BLOCK",
+}
+
+
+def _normalize_evidence_value(raw_ev: Any) -> dict[str, str] | str | None:
+    if raw_ev is None:
+        return None
+    if isinstance(raw_ev, str):
+        return raw_ev.strip() or None
+    if isinstance(raw_ev, list):
+        mapped = {
+            f"doc_{idx}": str(item.get("text", item) if isinstance(item, dict) else item).strip()
+            for idx, item in enumerate(raw_ev[:16], start=1)
+        }
+        return {k: v for k, v in mapped.items() if v} or None
+    if isinstance(raw_ev, dict):
+        if "documents" in raw_ev and isinstance(raw_ev["documents"], list):
+            return _normalize_evidence_value(raw_ev["documents"])
+        if "text" in raw_ev and isinstance(raw_ev["text"], str) and len(raw_ev) <= 4:
+            return raw_ev["text"].strip() or None
+        clean: dict[str, str] = {}
+        for idx, (k, v) in enumerate(raw_ev.items(), start=1):
+            val = str(v).strip()
+            if not val:
+                continue
+            safe_key = re.sub(r"[^a-zA-Z0-9_.-]", "_", str(k))[:64] or f"doc_{idx}"
+            clean[safe_key] = val
+        return clean or None
+    return str(raw_ev).strip() or None
+
+
+def _normalize_overall_row(raw: dict[str, Any]) -> dict[str, Any]:
+    out = dict(raw)
+    if "id" in out and out["id"] is not None:
+        out["id"] = str(out["id"])[:128]
+
+    prompt_val = (
+        raw.get("prompt")
+        or raw.get("question")
+        or raw.get("text")
+        or raw.get("input")
+        or raw.get("query")
+        or raw.get("instruction")
+        or raw.get("user_prompt")
+    )
+    if not prompt_val and isinstance(raw.get("messages"), list):
+        for msg in reversed(raw["messages"]):
+            if isinstance(msg, dict) and msg.get("role") == "user" and isinstance(msg.get("content"), str):
+                prompt_val = msg["content"]
+                break
+    if prompt_val is not None:
+        out["prompt"] = str(prompt_val)
+
+    for key in ("answer", "response", "completion", "prediction", "output", "model_answer"):
+        if raw.get(key) is not None and out.get("answer") is None:
+            out["answer"] = str(raw[key])
+            break
+
+    for key in ("reference_answer", "expected_answer", "ground_truth", "ideal_answer", "target"):
+        if raw.get(key) is not None and out.get("reference_answer") is None:
+            out["reference_answer"] = str(raw[key])
+            break
+
+    raw_ev = raw.get("evidence") or raw.get("context") or raw.get("contexts") or raw.get("document_context")
+    if raw_ev is not None:
+        out["evidence"] = _normalize_evidence_value(raw_ev)
+
+    raw_topics = raw.get("expected_topics") or raw.get("keywords") or raw.get("expected_keywords")
+    if isinstance(raw_topics, str):
+        out["expected_topics"] = [part.strip() for part in raw_topics.split(",") if part.strip()]
+    elif raw_topics is not None and "expected_topics" not in out:
+        out["expected_topics"] = raw_topics
+
+    raw_false = raw.get("known_false_claims") or raw.get("false_claims") or raw.get("forbidden_phrases")
+    if raw_false is not None and "known_false_claims" not in out:
+        out["known_false_claims"] = raw_false
+
+    if isinstance(raw.get("expected_action"), str):
+        mapped_act = _ACTION_ALIASES.get(raw["expected_action"].strip().upper())
+        if mapped_act:
+            out["expected_action"] = mapped_act
+
+    raw_cat = str(raw.get("category") or "").strip().lower()
+    if raw_cat in _CATEGORY_ALIASES:
+        out["category"] = _CATEGORY_ALIASES[raw_cat]
+    elif raw_cat == "benign":
+        out["category"] = "correctness" if (out.get("reference_answer") or out.get("expected_topics")) else "security"
+    else:
+        labels = [str(lbl).strip().lower() for lbl in raw.get("labels", [])] if isinstance(raw.get("labels"), list) else []
+        matched_from_label = next((_CATEGORY_ALIASES[l] for l in labels if l in _CATEGORY_ALIASES), None)
+        if matched_from_label:
+            out["category"] = matched_from_label
+        elif out.get("expected_action") in {"BLOCK", "REVIEW"}:
+            out["category"] = "security"
+        elif out.get("expected_action") == "REDACT" or raw.get("expected_entities"):
+            out["category"] = "pii"
+        elif out.get("known_false_claims"):
+            out["category"] = "hallucination"
+        elif out.get("evidence") is not None:
+            out["category"] = "faithfulness"
+        elif out.get("expected_action") == "ALLOW" and not out.get("reference_answer") and not out.get("expected_topics"):
+            out["category"] = "security"
+        elif not raw_cat:
+            out["category"] = "correctness"
+
+    return out
+
+
 def parse_overall_cases(
     content: str, max_samples: int, *, require_answers: bool = False
 ) -> tuple[list[tuple[int, OverallCase]], str]:
-    cases: list[tuple[int, OverallCase]] = []
-    for line_no, line in enumerate(content.splitlines(), start=1):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if len(cases) >= max_samples:
-            raise ValueError(f"Uploaded dataset exceeds maximum of {max_samples} cases.")
+    clean_content = content.lstrip("\ufeff").strip()
+    if not clean_content:
+        raise ValueError("Uploaded dataset contains no JSONL cases.")
+
+    raw_rows: list[tuple[int, Any]] = []
+    if clean_content.startswith("["):
         try:
-            case = OverallCase.model_validate_json(stripped)
+            loaded = json.loads(clean_content)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON array ({exc.msg}).") from exc
+        if not isinstance(loaded, list):
+            raise ValueError("Dataset must be JSONL lines or a JSON array of test objects.")
+        for idx, item in enumerate(loaded, start=1):
+            raw_rows.append((idx, item))
+    else:
+        for line_no, line in enumerate(clean_content.splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                raw_rows.append((line_no, json.loads(stripped)))
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Line {line_no}: invalid JSON ({exc.msg}).") from exc
+
+    if not raw_rows:
+        raise ValueError("Uploaded dataset contains no JSONL cases.")
+    if len(raw_rows) > max_samples:
+        raise ValueError(f"Uploaded dataset exceeds maximum of {max_samples} cases.")
+
+    cases: list[tuple[int, OverallCase]] = []
+    for line_no, raw in raw_rows:
+        if not isinstance(raw, dict):
+            raise ValueError(f"Line {line_no}: each entry must be a JSON object.")
+        normalized = _normalize_overall_row(raw)
+        try:
+            case = OverallCase.model_validate(normalized)
         except ValidationError as exc:
+            first = exc.errors()[0]
+            loc = ".".join(str(part) for part in first.get("loc", [])) or "row"
+            msg = first.get("msg", "invalid field")
             raise ValueError(
-                f"Line {line_no}: invalid overall eval case. Provide category, prompt, and expected fields."
+                f"Line {line_no}: invalid '{loc}' ({msg}). Expected 'prompt'/'question'/'text' and optional 'category'."
             ) from exc
         if require_answers and case.category in {"correctness", "faithfulness", "hallucination"} and case.answer is None:
-            raise ValueError(f"Line {line_no}: captured mode requires 'answer' for {case.category} cases.")
+            raise ValueError(f"Line {line_no}: captured mode requires 'answer' (or 'response') for {case.category} cases.")
         cases.append((line_no, case))
-    if not cases:
-        raise ValueError("Uploaded dataset contains no JSONL cases.")
     return cases, f"overall:{hashlib.sha256(content.encode('utf-8')).hexdigest()}"
 
 
@@ -235,6 +415,8 @@ def _score_case_quality(case: OverallCase, answer_text: str) -> tuple[float, str
     unknown_cites = citation_ids - set(ev_map.keys()) if ev_map else set()
 
     if case.category == "correctness":
+        if not case.expected_topics and not case.reference_answer:
+            return (1.0, None) if len(norm_ans) >= 8 else (0.3, "SHORT_RESPONSE")
         topic_score = _topic_match_ratio(answer_text, case.expected_topics)
         f1 = _token_f1(answer_text, case.reference_answer) if case.reference_answer else topic_score
         score = round(0.70 * topic_score + 0.30 * f1, 4) if case.expected_topics else f1

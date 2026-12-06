@@ -309,7 +309,7 @@ export function EvaluationsPage({
           />
           <input
             type="file"
-            accept=".jsonl,.txt,.ndjson"
+            accept=".jsonl,.json,.txt,.ndjson"
             aria-label="Upload JSONL dataset file"
             onChange={(e) => handleFileSelected(e.target.files?.[0])}
           />
@@ -354,7 +354,7 @@ export function EvaluationsPage({
           </button>
           <span className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
             {isOverallMode
-              ? "Supports categories: pii, security, correctness, faithfulness, hallucination. Produces one 0-100% Overall Score + category breakdown."
+              ? 'JSONL or JSON array using prompt / question / text (and optional category: pii, security, correctness, faithfulness, hallucination, or reference_answer / evidence).'
               : isAnswerMode
                 ? "Include a question, captured answer, reference answer and expected topics on each line. With evidence, write one claim per line in the answer and cite it with [citation:source]."
                 : "Include text and the expected policy decision on each JSONL line."}
