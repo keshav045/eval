@@ -49,9 +49,20 @@ pytest backend/tests --cov=backend/app
 ### Generate Datasets, Run Benchmarks & Regression Gates
 ```powershell
 python -m scripts.generate_datasets
+python -m scripts.generate_rag_golden_dataset
 python -m backend.app.evaluation.benchmark_runner --split test
 python -m scripts.check_regression --split test --max-samples 400
+python -m scripts.benchmark_evaluator
 ```
+
+### Evaluation Modes (Model Quality vs. RAG Pipeline Audit)
+
+GuardAI separates **Mode A (General LLM / Chatbot Evaluation)** from **Mode B (RAG Pipeline & ResearchLens Report Audit)** and **Golden Evaluator Reliability** (`docs/API.md`):
+
+- **Mode A — Overall Model Scorecard (`POST /v1/evaluations/overall`)**: Tests PII protection, security defense, correctness, faithfulness (`INSUFFICIENT_EVIDENCE` when evidence is empty), and false-premise refutation (`live_model` or `captured` with optional `source_model`).
+- **Mode B — RAG Pipeline & ResearchLens Audit (`POST /v1/evaluations/rag` or `/report-audit`)**: Ingests ResearchLens JSON exports alongside optional LangSmith trace JSON, building a `Required Dimension x Target Method` coverage matrix, detecting method/benchmark misattribution (`InstructRAG` vs `Self-RAG`, `RAG` vs `CRAG`), running claim-level NLI classification, validating table consistency (`"Not established"` / `"Not extracted"` / author-in-`architectureType`), and diagnosing trace rate limits, zero-gain retries, and stage bottlenecks.
+- **Golden Reliability Benchmark (`POST /v1/evaluations/reliability`)**: Scores evaluator Precision, Recall, F1, FPR, FNR, and confusion matrix against `datasets/rag_golden_v1.jsonl` (`validation` vs `calibration` splits).
+- Audit & architecture report: [EVALUATION_AUDIT.md](docs/EVALUATION_AUDIT.md) | Endpoint schemas: [API.md](docs/API.md).
 
 ### Evaluate Captured Application Answers
 

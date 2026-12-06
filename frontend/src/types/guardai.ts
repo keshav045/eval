@@ -163,8 +163,23 @@ export interface OverallCategoryScore {
   threshold_pct?: number;
 }
 
+export interface MetricProvenanceEntry {
+  metric: string;
+  score_pct: number | null;
+  status: string;
+  definition: string;
+  formula: string;
+  numerator: number | null;
+  denominator: number | null;
+  sample_count: number | null;
+  threshold_pct: number;
+  evaluator_version: string;
+  evidence_ids: string[];
+}
+
 export interface OverallEvaluationSummary {
   mode: "live_model" | "captured";
+  mode_scope?: string;
   grader_version?: string;
   model_evaluated: string;
   source_model?: string | null;
@@ -177,6 +192,7 @@ export interface OverallEvaluationSummary {
   weights?: Record<string, number>;
   warnings?: string[];
   categories: Record<"security" | "pii" | "correctness" | "faithfulness" | "hallucination", OverallCategoryScore>;
+  metric_provenance?: Record<string, MetricProvenanceEntry>;
   latency_measured_cases?: number;
   latency_p50_ms: number | null;
   latency_p95_ms: number | null;
@@ -191,14 +207,132 @@ export interface ResearchReportDimensionScore {
 export interface ResearchReportFinding {
   id: string;
   category: string;
+  defect_kind?: string;
   severity: string;
+  stage?: string | null;
+  span_id?: string | null;
   json_path: string;
   confidence: number;
   message: string;
 }
 
+export interface CoverageCell {
+  status: string;
+  evidence_ids: string[];
+  explanation: string;
+  json_path: string;
+}
+
+export interface ClaimJudgment {
+  claim_id: string;
+  claim_text: string;
+  evidence_text: string;
+  citation_id: string;
+  entailment_prob: number;
+  contradiction_prob: number;
+  neutral_prob: number;
+  attribution_verdict: string;
+  final_verdict: string;
+  explanation: string;
+}
+
+export interface ExtractedBenchmark {
+  location: string;
+  method: string | null;
+  model: string | null;
+  dataset: string | null;
+  benchmark: string | null;
+  metric: string | null;
+  reported_value: string | null;
+  baseline: string | null;
+  experimental_conditions: string;
+  source_paper: string | null;
+  supporting_passage: string | null;
+  verdict: string;
+  explanation: string;
+}
+
+export interface RagQualitySummary {
+  overall_rag_score_pct: number;
+  grade: string;
+  upstream_model_score_pct: number | null;
+  research_confidence: string;
+  weights: Record<string, number>;
+  retrieval_relevance_pct: number;
+  context_precision_pct: number | null;
+  context_recall_pct: number | null;
+  answer_correctness_pct: number;
+  completeness_pct: number;
+  groundedness_pct: number | null;
+  hallucination_resistance_pct: number | null;
+  citation_resolution_rate_pct: number;
+  claim_support_rate_pct: number;
+  attribution_accuracy_pct: number;
+  evidence_coverage_pct: number;
+  benchmark_accuracy_pct: number;
+  claim_verdict_counts: Record<string, number>;
+  coverage_matrix: Record<string, Record<string, CoverageCell>>;
+  claim_judgments: ClaimJudgment[];
+  extracted_benchmarks: ExtractedBenchmark[];
+  structural_defect_count: number;
+  quality_warning_count: number;
+}
+
+export interface TraceDiagnosticsSummary {
+  trace_present: boolean;
+  trace_id: string | null;
+  rate_limited_requests: number | null;
+  total_retrieval_requests: number | null;
+  rate_limit_ratio: number | null;
+  retries: {
+    total_retries: number;
+    ineffective_retries: number;
+    retry_overhead_ms: number | null;
+    statements_removed_in_repair: number;
+  };
+  findings: ResearchReportFinding[];
+}
+
+export interface SystemPerformanceSummary {
+  total_runtime_ms: number | null;
+  evaluator_runtime_ms: number | null;
+  model_latency_ms?: number | null;
+  retrieval_latency_ms?: number | null;
+  judge_latency_ms?: number | null;
+  judge_p50_ms?: number | null;
+  judge_p95_ms?: number | null;
+  retry_overhead_ms?: number | null;
+  token_usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | null;
+  cache_hit_rate?: number | null;
+  error_count?: number;
+  throughput_cases_per_sec?: number | null;
+  stage_breakdown?: Array<{ stage: string; duration_ms: number; share_pct: number | null }>;
+  bottlenecks?: Array<{ stage: string; duration_ms: number; share_pct: number | null }>;
+}
+
+export interface EvaluationReliabilitySummary {
+  evaluator_version: string;
+  split: string;
+  source: string;
+  sample_count: number;
+  confusion_matrix: { tp: number; fp: number; fn: number; tn: number };
+  precision: number;
+  precision_ci95: [number, number];
+  recall: number;
+  recall_ci95: [number, number];
+  f1: number;
+  false_positive_rate: number;
+  false_negative_rate: number;
+  agreement_with_human: number;
+  fine_grained_label_accuracy: number | null;
+  throughput_cases_per_sec: number;
+  thresholds: { min_f1: number; max_fpr: number; max_fnr: number };
+  formula: string;
+}
+
 export interface ResearchReportAuditSummary {
   grader_version: string;
+  mode?: string;
   investigation_id: string;
   report_status: string;
   report_hash: string;
@@ -217,6 +351,9 @@ export interface ResearchReportAuditSummary {
   >;
   warnings: string[];
   findings: ResearchReportFinding[];
+  structural_defects?: ResearchReportFinding[];
+  quality_warnings?: ResearchReportFinding[];
+  metric_provenance?: Record<string, MetricProvenanceEntry>;
 }
 
 export interface EvaluationRunSummary {
@@ -230,6 +367,10 @@ export interface EvaluationRunSummary {
     answer_quality?: AnswerQualityMetrics;
     overall?: OverallEvaluationSummary;
     report_audit?: ResearchReportAuditSummary;
+    rag_quality?: RagQualitySummary;
+    trace_diagnostics?: TraceDiagnosticsSummary;
+    system_performance?: SystemPerformanceSummary;
+    evaluation_reliability?: EvaluationReliabilitySummary;
   }) | null;
   created_at: string;
   finished_at: string | null;

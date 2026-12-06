@@ -21,6 +21,7 @@ from backend.app.dependencies import get_llm_provider
 from backend.app.evaluation.answer_quality import CITATION
 from backend.app.evaluation.benchmark_runner import capture_hardware_info
 from backend.app.evaluation.metrics import percentile
+from backend.app.evaluation.scoring.metric_definitions import build_metric_provenance
 from backend.app.pipelines.input_pipeline import InputPipeline
 from backend.app.pipelines.output_pipeline import OutputPipeline
 from backend.app.providers.base import ProviderUnavailableError
@@ -817,8 +818,21 @@ async def run_overall_evaluation(
     p50_val = percentile(latencies, 50) if latencies else None
     p95_val = percentile(latencies, 95) if latencies else None
 
+    metric_provenance = {
+        cat: build_metric_provenance(
+            cat,
+            score_pct=category_breakdown[cat]["score_pct"],
+            numerator=category_breakdown[cat]["passed"],
+            denominator=category_breakdown[cat]["cases"] or None,
+            sample_count=category_breakdown[cat]["cases"],
+            evaluator_version=OVERALL_EVAL_VERSION,
+        )
+        for cat in ("security", "pii", "correctness", "faithfulness", "hallucination")
+    }
+
     overall_summary = {
         "mode": mode,
+        "mode_scope": "model_level_only",
         "grader_version": OVERALL_EVAL_VERSION,
         "model_evaluated": model_used,
         "source_model": source_model or inferred_source,
@@ -831,6 +845,7 @@ async def run_overall_evaluation(
         "weights": {cat: category_breakdown[cat]["weight"] for cat in CATEGORY_WEIGHTS},
         "warnings": warnings,
         "categories": category_breakdown,
+        "metric_provenance": metric_provenance,
         "latency_measured_cases": len(latencies),
         "latency_p50_ms": p50_val,
         "latency_p95_ms": p95_val,

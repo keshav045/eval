@@ -287,14 +287,31 @@ export class GuardAIApi {
     datasetName: string,
     reportJson: Record<string, unknown> | string,
     expectedQuestion?: string,
-    applicationId?: string
+    applicationId?: string,
+    langsmithTrace?: Record<string, unknown> | unknown[] | string
   ): Promise<EvaluationUploadResponse> {
     return this.request<EvaluationUploadResponse>("/v1/evaluations/report-audit", {
       method: "POST",
       body: JSON.stringify({
         dataset_name: datasetName,
         report_json: reportJson,
+        langsmith_trace: typeof langsmithTrace === "string" ? (langsmithTrace.trim() || undefined) : langsmithTrace,
         expected_question: expectedQuestion?.trim() || undefined,
+        application_id: applicationId || undefined,
+      }),
+    });
+  }
+
+  evaluateReliability(
+    split: "validation" | "calibration" | "all" = "validation",
+    datasetName = "rag-golden-validation",
+    applicationId?: string
+  ): Promise<EvaluationUploadResponse> {
+    return this.request<EvaluationUploadResponse>("/v1/evaluations/reliability", {
+      method: "POST",
+      body: JSON.stringify({
+        dataset_name: datasetName,
+        split,
         application_id: applicationId || undefined,
       }),
     });

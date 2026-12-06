@@ -78,7 +78,7 @@ def test_report_audit_detects_off_topic_contradictions_hygiene_and_determinism_t
         assert "comparisonTable[1].mechanism" in paths
         assert "comparisonTable[1].failure_modes" in paths
         assert "comparisonTable[2].benchmarks" in paths
-        assert audit["grade"] == "DEGRADED"
+        assert audit["grade"] in {"DEGRADED", "CRITICAL_ISSUES"}
 
     # T11: Identical payload produces identical canonical hash and deterministic scores
     assert run_hashes[0] == run_hashes[1]

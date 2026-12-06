@@ -408,11 +408,20 @@ class ResearchReportAuditRequest(BaseModel):
 
     dataset_name: str = Field(min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,63}$")
     report_json: dict[str, Any] | str
+    langsmith_trace: dict[str, Any] | list[Any] | str | None = None
     expected_question: str | None = Field(default=None, max_length=4000)
-    required_dimensions: list[str] = Field(
-        default_factory=lambda: ["mechanism", "benchmarks", "failure_modes"],
-        max_length=16,
-    )
+    required_dimensions: list[str] | None = Field(default=None, max_length=16)
+    reference_answer: str | None = Field(default=None, max_length=8000)
+    expected_topics: list[str] | None = Field(default=None, max_length=24)
+    application_id: str | None = Field(default=None, max_length=64)
+
+
+class ReliabilityEvaluationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_name: str = Field(default="rag-golden-validation", min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,63}$")
+    split: Literal["validation", "calibration", "all"] = "validation"
+    custom_cases: list[dict[str, Any]] | None = Field(default=None, max_length=500)
     application_id: str | None = Field(default=None, max_length=64)
 
 

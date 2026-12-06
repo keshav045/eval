@@ -211,6 +211,7 @@ class GuardAIClient:
         dataset_name: str,
         report_json: dict[str, Any] | str,
         *,
+        langsmith_trace: dict[str, Any] | list[Any] | str | None = None,
         expected_question: str | None = None,
         required_dimensions: list[str] | None = None,
         application_id: str | None = None,
@@ -221,9 +222,49 @@ class GuardAIClient:
             "expected_question": expected_question,
             "application_id": application_id,
         }
+        if langsmith_trace is not None:
+            payload["langsmith_trace"] = langsmith_trace
         if required_dimensions is not None:
             payload["required_dimensions"] = required_dimensions
         resp = self._client.post("/v1/evaluations/report-audit", json=payload)
+        resp.raise_for_status()
+        return resp.json()
+
+    def evaluate_rag_pipeline(
+        self,
+        dataset_name: str,
+        report_json: dict[str, Any] | str,
+        *,
+        langsmith_trace: dict[str, Any] | list[Any] | str | None = None,
+        expected_question: str | None = None,
+        required_dimensions: list[str] | None = None,
+        application_id: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "dataset_name": dataset_name,
+            "report_json": report_json,
+            "expected_question": expected_question,
+            "application_id": application_id,
+        }
+        if langsmith_trace is not None:
+            payload["langsmith_trace"] = langsmith_trace
+        if required_dimensions is not None:
+            payload["required_dimensions"] = required_dimensions
+        resp = self._client.post("/v1/evaluations/rag", json=payload)
+        resp.raise_for_status()
+        return resp.json()
+
+    def evaluate_reliability(
+        self,
+        *,
+        dataset_name: str = "rag-golden-validation",
+        split: str = "validation",
+        application_id: str | None = None,
+    ) -> dict[str, Any]:
+        resp = self._client.post(
+            "/v1/evaluations/reliability",
+            json={"dataset_name": dataset_name, "split": split, "application_id": application_id},
+        )
         resp.raise_for_status()
         return resp.json()
 

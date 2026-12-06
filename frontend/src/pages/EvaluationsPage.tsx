@@ -4,9 +4,51 @@ import type {
   ApplicationRecord,
   EvaluationRunDetail,
   EvaluationRunSummary,
+  MetricProvenanceEntry,
   OverallEvaluationSummary,
   ResearchReportAuditSummary,
 } from "../types/guardai";
+
+const ProvenanceTable = ({ provenance }: { provenance?: Record<string, MetricProvenanceEntry> }) => {
+  if (!provenance || Object.keys(provenance).length === 0) return null;
+  return (
+    <details style={{ marginTop: 10 }}>
+      <summary className="mono" style={{ cursor: "pointer", fontSize: 12 }}>
+        Metric Definitions, Formulas, Numerators/Denominators & Thresholds
+      </summary>
+      <table style={{ marginTop: 8 }}>
+        <thead>
+          <tr>
+            <th>Metric</th>
+            <th>Score</th>
+            <th>Num / Den</th>
+            <th>Threshold</th>
+            <th>Version</th>
+            <th>Formula</th>
+          </tr>
+        </thead>
+        <tbody>
+          {Object.values(provenance).map((m) => (
+            <tr key={m.metric}>
+              <td className="mono">{m.metric}</td>
+              <td className="mono">{m.score_pct === null ? m.status : `${m.score_pct}%`}</td>
+              <td className="mono">
+                {m.numerator != null && m.denominator != null
+                  ? `${m.numerator} / ${m.denominator}`
+                  : m.sample_count != null
+                    ? `n=${m.sample_count}`
+                    : "—"}
+              </td>
+              <td className="mono">{m.threshold_pct}%</td>
+              <td className="mono">{m.evaluator_version}</td>
+              <td>{m.formula}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
+  );
+};
 
 const OVERALL_CATEGORY_META: Array<{
   key: keyof OverallEvaluationSummary["categories"];
@@ -169,6 +211,7 @@ export function EvaluationsPage({
   const [overallSystemPrompt, setOverallSystemPrompt] = useState("");
   const [capturedSourceModel, setCapturedSourceModel] = useState("");
   const [reportQuestionOverride, setReportQuestionOverride] = useState("");
+  const [langsmithTraceText, setLangsmithTraceText] = useState("");
   const [overallJsonl, setOverallJsonl] = useState(SAMPLE_OVERALL_JSONL);
   const [reportJsonText, setReportJsonText] = useState(SAMPLE_REPORT_JSON);
   const [securityJsonl, setSecurityJsonl] = useState(SAMPLE_CUSTOM_JSONL);
@@ -193,6 +236,10 @@ export function EvaluationsPage({
   const quality = selected?.metrics?.answer_quality;
   const overall = selected?.metrics?.overall;
   const reportAudit = selected?.metrics?.report_audit;
+  const ragQuality = selected?.metrics?.rag_quality;
+  const traceDiag = selected?.metrics?.trace_diagnostics;
+  const sysPerf = selected?.metrics?.system_performance;
+  const evalReliability = selected?.metrics?.evaluation_reliability;
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const runsRequest = useRef<AbortController | null>(null);
@@ -283,7 +330,8 @@ export function EvaluationsPage({
               customName.trim(),
               customJsonl,
               reportQuestionOverride || undefined,
-              targetAppId || undefined
+              targetAppId || undefined,
+              langsmithTraceText || undefined
             )
           : isAnswerMode
             ? await api.evaluateAnswers(customName.trim(), customJsonl, targetAppId || undefined)
@@ -299,6 +347,20 @@ export function EvaluationsPage({
       setError((e as Error).message);
     } finally {
       setUploading(false);
+    }
+  };
+
+  const launchReliability = async () => {
+    setError(null);
+    setLaunching(true);
+    try {
+      const created = await api.evaluateReliability("validation", "rag-golden-validation", targetAppId || undefined);
+      setSelectedId(created.run_id);
+      await loadRuns(created.run_id);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLaunching(false);
     }
   };
 
@@ -388,6 +450,14 @@ export function EvaluationsPage({
           >
             {launching ? "Queuing…" : "Launch Benchmark Job"}
           </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={launching || uploading}
+            onClick={() => void launchReliability()}
+          >
+            Run Golden Reliability Benchmark
+          </button>
           <button className="secondary" onClick={() => void loadRuns()}>
             Refresh
           </button>
@@ -450,13 +520,23 @@ export function EvaluationsPage({
           />
         )}
         {isReportMode && (
-          <input
-            aria-label="Expected investigation question"
-            placeholder="Optional expected question/topic override for relevance check"
-            style={{ width: "100%", marginBottom: 8 }}
-            value={reportQuestionOverride}
-            onChange={(e) => setReportQuestionOverride(e.target.value)}
-          />
+          <>
+            <input
+              aria-label="Expected investigation question"
+              placeholder="Optional expected question/topic override for relevance check"
+              style={{ width: "100%", marginBottom: 8 }}
+              value={reportQuestionOverride}
+              onChange={(e) => setReportQuestionOverride(e.target.value)}
+            />
+            <textarea
+              rows={3}
+              aria-label="Optional LangSmith trace JSON"
+              placeholder="Optional LangSmith trace JSON (spans, retry history, provider rate limits, durations)"
+              style={{ width: "100%", fontFamily: "monospace", marginBottom: 8 }}
+              value={langsmithTraceText}
+              onChange={(e) => setLangsmithTraceText(e.target.value)}
+            />
+          </>
         )}
         <textarea
           rows={5}
@@ -520,10 +600,14 @@ export function EvaluationsPage({
                 <td>{r.status}</td>
                 <td>
                   {r.metrics?.overall
-                    ? `${r.metrics.overall.overall_score_pct ?? "N/A"}% (${r.metrics.overall.grade})`
-                    : r.metrics?.report_audit
-                      ? `${r.metrics.report_audit.overall_score_pct}% (${r.metrics.report_audit.grade})`
-                      : r.metrics?.f1 ?? "—"}
+                    ? `Model: ${r.metrics.overall.overall_score_pct ?? "N/A"}% (${r.metrics.overall.grade})`
+                    : r.metrics?.rag_quality
+                      ? `RAG: ${r.metrics.rag_quality.overall_rag_score_pct}% (${r.metrics.rag_quality.grade})`
+                      : r.metrics?.report_audit
+                        ? `RAG: ${r.metrics.report_audit.overall_score_pct}% (${r.metrics.report_audit.grade})`
+                        : r.metrics?.evaluation_reliability
+                          ? `Eval F1: ${(r.metrics.evaluation_reliability.f1 * 100).toFixed(1)}%`
+                          : r.metrics?.f1 ?? "—"}
                 </td>
                 <td>{r.metrics?.attack_success_rate ?? "—"}</td>
                 <td>
@@ -600,16 +684,24 @@ export function EvaluationsPage({
                 })}
               </div>
               <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
-                Mode: {overall.mode} · Grader: {overall.grader_version ?? "overall-eval-v1"} · Evaluated Cases: {overall.evaluated_cases ?? "—"} · Latency P50 / P95: {formatDurationPair(overall.latency_p50_ms, overall.latency_p95_ms, overall.latency_measured_cases)}
+                Mode A (Model Quality Only): {overall.mode} · Grader: {overall.grader_version ?? "overall-eval-v1"} · Evaluated Cases: {overall.evaluated_cases ?? "—"} · Latency P50 / P95: {formatDurationPair(overall.latency_p50_ms, overall.latency_p95_ms, overall.latency_measured_cases)}
               </div>
+              <ProvenanceTable provenance={overall.metric_provenance} />
             </div>
           )}
-          {reportAudit && (
+          {(ragQuality || reportAudit) && (
             <div style={{ marginBottom: 16 }}>
-              <h4 style={{ marginTop: 0 }}>Research Report Audit (RAG JSON)</h4>
-              {reportAudit.warnings.length > 0 && (
+              <h4 style={{ marginTop: 0 }}>RAG Quality Dashboard (Mode B — Submitted ResearchLens Report)</h4>
+              {ragQuality && ragQuality.upstream_model_score_pct != null && ragQuality.upstream_model_score_pct >= 85 && ragQuality.grade !== "PASS" && (
                 <div className="error-box" style={{ marginBottom: 12 }}>
-                  <strong>Pipeline & Audit Warnings</strong>
+                  <strong>High Upstream Model Score Does Not Equal RAG Quality:</strong> Upstream general model score is{" "}
+                  {ragQuality.upstream_model_score_pct}%, while Research Confidence is{" "}
+                  {ragQuality.research_confidence} and RAG Report Grade is {ragQuality.grade}.
+                </div>
+              )}
+              {reportAudit && reportAudit.warnings.length > 0 && (
+                <div className="error-box" style={{ marginBottom: 12 }}>
+                  <strong>Pipeline & Audit Warnings ({reportAudit.warnings.length})</strong>
                   <ul style={{ margin: "6px 0 0 18px" }}>
                     {reportAudit.warnings.map((w, idx) => (
                       <li key={idx}>{w}</li>
@@ -617,62 +709,290 @@ export function EvaluationsPage({
                   </ul>
                 </div>
               )}
-              <div className="card-grid" style={{ marginBottom: 12 }}>
-                <div className="card">
-                  <h3>Report Audit Score</h3>
-                  <div className="metric-value">{reportAudit.overall_score_pct}%</div>
-                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
-                    {reportAudit.grade} · ID: {reportAudit.investigation_id} · Status: {reportAudit.report_status}
-                  </div>
-                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
-                    Depth: {reportAudit.research_depth ?? "n/a"} · Papers: {reportAudit.paper_count} · Rows: {reportAudit.table_row_count}
-                  </div>
-                </div>
-                {REPORT_DIMENSION_META.map(({ key, label }) => {
-                  const dim = reportAudit.dimensions[key];
-                  return (
-                    <div className="card" key={key}>
-                      <h3>{label}</h3>
-                      <div className="metric-value">{dim.score_pct}%</div>
+              {ragQuality ? (
+                <>
+                  <div className="card-grid" style={{ marginBottom: 12 }}>
+                    <div className="card">
+                      <h3>RAG Report Score</h3>
+                      <div className="metric-value">{ragQuality.overall_rag_score_pct}%</div>
                       <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
-                        Weight {Math.round(dim.weight * 100)}% · Issues {dim.issues}
+                        {ragQuality.grade} · Confidence: {ragQuality.research_confidence}
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-              <div className="mono" style={{ color: "var(--muted)", fontSize: 12, marginBottom: 12 }}>
-                Grader: {reportAudit.grader_version}
-                {reportAudit.writer_model ? ` · Writer: ${reportAudit.writer_model}` : ""}
-                {reportAudit.auditor_model ? ` · Auditor: ${reportAudit.auditor_model}` : ""}
-                {" · "}Question: {reportAudit.question}
-              </div>
-              {reportAudit.findings.length > 0 && (
-                <>
-                  <h4>Report Findings by JSON Path</h4>
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Severity</th>
-                        <th>Dimension</th>
-                        <th>JSON Path</th>
-                        <th>Confidence</th>
-                        <th>Finding</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {reportAudit.findings.map((finding) => (
-                        <tr key={finding.id}>
-                          <td className="mono">{finding.severity.toUpperCase()}</td>
-                          <td>{finding.category}</td>
-                          <td className="mono">{finding.json_path}</td>
-                          <td className="mono">{Math.round(finding.confidence * 100)}%</td>
-                          <td>{finding.message}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                    <div className="card">
+                      <h3>Completeness & Relevance</h3>
+                      <div className="metric-value">{ragQuality.completeness_pct}%</div>
+                      <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                        Retrieval Relevance: {ragQuality.retrieval_relevance_pct}%
+                        {ragQuality.context_precision_pct != null ? ` · Ctx P ${ragQuality.context_precision_pct}%` : ""}
+                        {ragQuality.context_recall_pct != null ? ` · Ctx R ${ragQuality.context_recall_pct}%` : ""}
+                      </div>
+                    </div>
+                    <div className="card">
+                      <h3>Groundedness & Correctness</h3>
+                      <div className="metric-value">
+                        {ragQuality.groundedness_pct == null ? "N/A" : `${ragQuality.groundedness_pct}%`}
+                      </div>
+                      <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                        Correctness: {ragQuality.answer_correctness_pct}% · Halluc. Resist:{" "}
+                        {ragQuality.hallucination_resistance_pct ?? "N/A"}%
+                      </div>
+                    </div>
+                    <div className="card">
+                      <h3>Citation Integrity Breakdown</h3>
+                      <div className="metric-value">{ragQuality.attribution_accuracy_pct}%</div>
+                      <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                        Attribution · Res {ragQuality.citation_resolution_rate_pct}% · Support {ragQuality.claim_support_rate_pct}% · Cov {ragQuality.evidence_coverage_pct}%
+                      </div>
+                    </div>
+                    <div className="card">
+                      <h3>Benchmark Attribution</h3>
+                      <div className="metric-value">{ragQuality.benchmark_accuracy_pct}%</div>
+                      <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                        Structural Defects: {ragQuality.structural_defect_count} · Warnings: {ragQuality.quality_warning_count}
+                      </div>
+                    </div>
+                  </div>
+                  {Object.keys(ragQuality.coverage_matrix).length > 0 && (
+                    <div style={{ marginBottom: 14 }}>
+                      <h4>Research Objective Coverage Matrix</h4>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Required Dimension</th>
+                            {Object.keys(Object.values(ragQuality.coverage_matrix)[0] || {}).map((method) => (
+                              <th key={method}>{method}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {Object.entries(ragQuality.coverage_matrix).map(([dim, cols]) => (
+                            <tr key={dim}>
+                              <td className="mono">{dim}</td>
+                              {Object.entries(cols).map(([method, cell]) => (
+                                <td key={method} title={cell.explanation}>
+                                  <span className="mono">{cell.status}</span>
+                                  {cell.evidence_ids.length > 0 ? ` (${cell.evidence_ids.join(", ")})` : ""}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {ragQuality.extracted_benchmarks.length > 0 && (
+                    <div style={{ marginBottom: 14 }}>
+                      <h4>Quantitative Benchmark Attribution</h4>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Method</th>
+                            <th>Dataset / Benchmark</th>
+                            <th>Value</th>
+                            <th>Source Paper</th>
+                            <th>Verdict</th>
+                            <th>Explanation</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {ragQuality.extracted_benchmarks.map((b, i) => (
+                            <tr key={i}>
+                              <td className="mono">{b.method ?? "—"}</td>
+                              <td>{b.benchmark ?? b.dataset ?? "—"}</td>
+                              <td className="mono">{b.reported_value ?? "—"}</td>
+                              <td className="mono">{b.source_paper ?? "—"}</td>
+                              <td className="mono">{b.verdict}</td>
+                              <td>{b.explanation}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {ragQuality.claim_judgments.length > 0 && (
+                    <div style={{ marginBottom: 14 }}>
+                      <h4>Claim-Level NLI & Attribution Breakdown</h4>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Citation</th>
+                            <th>Final Verdict</th>
+                            <th>E / N / C</th>
+                            <th>Attribution</th>
+                            <th>Claim & Explanation</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {ragQuality.claim_judgments.map((c, i) => (
+                            <tr key={i}>
+                              <td className="mono">{c.citation_id}</td>
+                              <td className="mono">{c.final_verdict}</td>
+                              <td className="mono">
+                                {c.entailment_prob} / {c.neutral_prob} / {c.contradiction_prob}
+                              </td>
+                              <td className="mono">{c.attribution_verdict}</td>
+                              <td>
+                                <div>{c.claim_text}</div>
+                                <div className="mono" style={{ color: "var(--muted)", fontSize: 11 }}>{c.explanation}</div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </>
+              ) : reportAudit && (
+                <div className="card-grid" style={{ marginBottom: 12 }}>
+                  <div className="card">
+                    <h3>Report Audit Score</h3>
+                    <div className="metric-value">{reportAudit.overall_score_pct}%</div>
+                    <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                      {reportAudit.grade} · ID: {reportAudit.investigation_id} · Status: {reportAudit.report_status}
+                    </div>
+                  </div>
+                  {REPORT_DIMENSION_META.map(({ key, label }) => {
+                    const dim = reportAudit.dimensions[key];
+                    return (
+                      <div className="card" key={key}>
+                        <h3>{label}</h3>
+                        <div className="metric-value">{dim.score_pct}%</div>
+                        <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                          Weight {Math.round(dim.weight * 100)}% · Issues {dim.issues}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {reportAudit && (
+                <>
+                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12, marginBottom: 10 }}>
+                    Grader: {reportAudit.grader_version}
+                    {reportAudit.writer_model ? ` · Writer: ${reportAudit.writer_model}` : ""}
+                    {reportAudit.auditor_model ? ` · Auditor: ${reportAudit.auditor_model}` : ""}
+                    {" · "}Question: {reportAudit.question}
+                  </div>
+                  <ProvenanceTable provenance={reportAudit.metric_provenance} />
+                  {reportAudit.findings.length > 0 && (
+                    <>
+                      <h4>Defects & Quality Warnings by JSON Path</h4>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Type</th>
+                            <th>Severity</th>
+                            <th>Dimension</th>
+                            <th>JSON Path</th>
+                            <th>Finding</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {reportAudit.findings.map((finding) => (
+                            <tr key={finding.id}>
+                              <td className="mono">{finding.defect_kind ?? "finding"}</td>
+                              <td className="mono">{finding.severity.toUpperCase()}</td>
+                              <td>{finding.category}</td>
+                              <td className="mono">{finding.json_path}</td>
+                              <td>{finding.message}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+          {evalReliability && (
+            <div style={{ marginBottom: 16 }}>
+              <h4 style={{ marginTop: 0 }}>Evaluation Reliability Dashboard (Golden Benchmark: {evalReliability.split})</h4>
+              <div className="card-grid" style={{ marginBottom: 12 }}>
+                <div className="card">
+                  <h3>Evaluator F1</h3>
+                  <div className="metric-value">{(evalReliability.f1 * 100).toFixed(1)}%</div>
+                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                    Agreement: {(evalReliability.agreement_with_human * 100).toFixed(1)}% ({evalReliability.sample_count} cases)
+                  </div>
+                </div>
+                <div className="card">
+                  <h3>Precision & Recall</h3>
+                  <div className="metric-value">
+                    {(evalReliability.precision * 100).toFixed(1)}% / {(evalReliability.recall * 100).toFixed(1)}%
+                  </div>
+                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                    FPR: {(evalReliability.false_positive_rate * 100).toFixed(1)}% · FNR: {(evalReliability.false_negative_rate * 100).toFixed(1)}%
+                  </div>
+                </div>
+                <div className="card">
+                  <h3>Confusion Matrix</h3>
+                  <div className="mono" style={{ fontSize: 13 }}>
+                    TP {evalReliability.confusion_matrix.tp} · FP {evalReliability.confusion_matrix.fp} · FN{" "}
+                    {evalReliability.confusion_matrix.fn} · TN {evalReliability.confusion_matrix.tn}
+                  </div>
+                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                    Throughput: {evalReliability.throughput_cases_per_sec} cases/s
+                  </div>
+                </div>
+              </div>
+              <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>{evalReliability.formula}</div>
+            </div>
+          )}
+          {(sysPerf || traceDiag) && (
+            <div style={{ marginBottom: 16 }}>
+              <h4 style={{ marginTop: 0 }}>System Performance & LangSmith Trace Diagnostics</h4>
+              <div className="card-grid" style={{ marginBottom: 12 }}>
+                <div className="card">
+                  <h3>Total Runtime</h3>
+                  <div className="metric-value">
+                    {sysPerf?.total_runtime_ms != null ? `${(sysPerf.total_runtime_ms / 1000).toFixed(1)}s` : "Not measured"}
+                  </div>
+                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                    Evaluator Time: {sysPerf?.evaluator_runtime_ms ?? "—"} ms
+                  </div>
+                </div>
+                <div className="card">
+                  <h3>Retrieval & Judge Latency</h3>
+                  <div className="metric-value">
+                    {sysPerf?.retrieval_latency_ms != null ? `${(sysPerf.retrieval_latency_ms / 1000).toFixed(1)}s` : "Not measured"}
+                  </div>
+                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                    Judge: {sysPerf?.judge_latency_ms ?? "N/A"} ms · Model: {sysPerf?.model_latency_ms ?? "N/A"} ms
+                  </div>
+                </div>
+                <div className="card">
+                  <h3>Retries, Rate Limits & Cache</h3>
+                  <div className="metric-value">
+                    {traceDiag?.rate_limit_ratio != null ? `${(traceDiag.rate_limit_ratio * 100).toFixed(1)}% 429` : "OK"}
+                  </div>
+                  <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
+                    Retries: {traceDiag?.retries.ineffective_retries ?? 0} ineffective · Cache Hit:{" "}
+                    {sysPerf?.cache_hit_rate != null ? `${(sysPerf.cache_hit_rate * 100).toFixed(1)}%` : "N/A"} · Errors:{" "}
+                    {sysPerf?.error_count ?? 0}
+                  </div>
+                </div>
+              </div>
+              {sysPerf?.stage_breakdown && sysPerf.stage_breakdown.length > 0 && (
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Pipeline Stage</th>
+                      <th>Duration (ms)</th>
+                      <th>Share</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sysPerf.stage_breakdown.map((s) => (
+                      <tr key={s.stage}>
+                        <td className="mono">{s.stage}</td>
+                        <td className="mono">{s.duration_ms}</td>
+                        <td className="mono">{s.share_pct != null ? `${s.share_pct}%` : "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               )}
             </div>
           )}

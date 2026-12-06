@@ -1,0 +1,123 @@
+{
+  "trace_id": "ls-trace-rag-selfrag-crag-01",
+  "project_name": "researchlens-eval-baseline",
+  "status": "completed_with_warnings",
+  "total_duration_ms": 145600.0,
+  "token_usage": {
+    "prompt_tokens": 18420,
+    "completion_tokens": 4190,
+    "total_tokens": 22610
+  },
+  "spans": [
+    {
+      "span_id": "sp-plan-1",
+      "name": "query_planner",
+      "stage": "query_planning",
+      "duration_ms": 4820.0,
+      "status": "warning",
+      "inputs": {
+        "question": "Compare Retrieval-Augmented Generation (RAG), Self-RAG, and Corrective RAG (CRAG)..."
+      },
+      "outputs": {
+        "fallback_plan_used": true,
+        "planned_subjects": ["Architecture", "RAG", "Self-RAG", "CRAG"],
+        "objectives": ["Architecture", "Retrieval strategies", "Hallucination reduction", "Benchmarks"]
+      },
+      "metadata": {"reason": "planner_json_parse_fallback"}
+    },
+    {
+      "span_id": "sp-ret-1",
+      "name": "semantic_scholar_retrieval_attempt_1",
+      "stage": "retrieval",
+      "duration_ms": 41200.0,
+      "status": "warning",
+      "metadata": {
+        "attempt": 1,
+        "provider": "semantic_scholar",
+        "requests_total": 11,
+        "rate_limited_429": 6,
+        "verified_claims_count": 15
+      }
+    },
+    {
+      "span_id": "sp-ret-2",
+      "name": "retrieval_retry_1",
+      "stage": "retry",
+      "duration_ms": 31800.0,
+      "status": "warning",
+      "metadata": {
+        "attempt": 2,
+        "is_retry": true,
+        "provider": "semantic_scholar",
+        "requests_total": 7,
+        "rate_limited_429": 4,
+        "verified_claims_before": 15,
+        "verified_claims_after": 15
+      }
+    },
+    {
+      "span_id": "sp-ret-3",
+      "name": "retrieval_retry_2",
+      "stage": "retry",
+      "duration_ms": 26500.0,
+      "status": "warning",
+      "metadata": {
+        "attempt": 3,
+        "is_retry": true,
+        "provider": "semantic_scholar",
+        "requests_total": 5,
+        "rate_limited_429": 3,
+        "verified_claims_before": 15,
+        "verified_claims_after": 15
+      }
+    },
+    {
+      "span_id": "sp-rerank-1",
+      "name": "evidence_rerank_and_nli",
+      "stage": "verification",
+      "duration_ms": 14900.0,
+      "status": "ok",
+      "outputs": {
+        "evidence_coverage": 0.349,
+        "nli_checks_run": 16
+      }
+    },
+    {
+      "span_id": "sp-gen-1",
+      "name": "report_synthesis",
+      "stage": "generation",
+      "duration_ms": 18200.0,
+      "status": "ok",
+      "outputs": {
+        "statements_generated": 16,
+        "unresolved_gaps": ["Architecture", "Best-use scenarios"]
+      }
+    },
+    {
+      "span_id": "sp-audit-1",
+      "name": "citation_audit_pass_1",
+      "stage": "audit",
+      "duration_ms": 4380.0,
+      "status": "error",
+      "outputs": {
+        "passed": false,
+        "supported": 15,
+        "total": 16,
+        "flagged_issue": "1 unsupported quantitative claim"
+      }
+    },
+    {
+      "span_id": "sp-repair-1",
+      "name": "statement_repair_and_audit_pass_2",
+      "stage": "repair",
+      "duration_ms": 3800.0,
+      "status": "ok",
+      "outputs": {
+        "passed": true,
+        "removed_statements": 1,
+        "supported": 15,
+        "total": 15
+      }
+    }
+  ]
+}

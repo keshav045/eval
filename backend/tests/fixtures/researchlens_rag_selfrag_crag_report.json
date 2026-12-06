@@ -1,0 +1,202 @@
+{
+  "investigation_id": "st-rag-selfrag-crag-baseline",
+  "status": "completed_with_warnings",
+  "question": "Compare Retrieval-Augmented Generation (RAG), Self-RAG, and Corrective RAG (CRAG) in terms of architecture, retrieval strategies, hallucination reduction, and performance on published benchmarks. Include quantitative results with citations to original research papers, explain the limitations and failure modes of each approach, and identify situations where one approach may outperform the others.",
+  "manifest": {
+    "writer_model": "groq:openai/gpt-oss-20b",
+    "auditor_model": "groq:openai/gpt-oss-20b"
+  },
+  "overall_model_score": 93.8,
+  "research_confidence": "LOW",
+  "confidence": "LOW",
+  "evidence_coverage": 0.349,
+  "research_depth": 0.349,
+  "papers": [
+    {
+      "paper_id": "p_rag_2020",
+      "canonical_id": "arXiv:2005.11401",
+      "title": "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks",
+      "authors": ["Patrick Lewis", "Ethan Perez", "Aleksandra Piktus", "Fabio Petroni", "Vladimir Karpukhin"],
+      "year": 2020,
+      "source_type": "primary",
+      "method_focus": "RAG",
+      "pdf_status": "parsed",
+      "abstract": "We explore general-purpose fine-tuning for RAG combining parametric seq2seq and dense Wikipedia retrieval on Open-Domain QA benchmarks including Natural Questions (44.5% EM; 11.8% under closed-book/ablated comparison)."
+    },
+    {
+      "paper_id": "p_instructrag_2024",
+      "canonical_id": "arXiv:2408.15236",
+      "title": "InstructRAG: Instructing Retrieval-Augmented Generation with Explicit Denoising",
+      "authors": ["Zhepei Wei", "Wei-Lin Chen", "Yu Meng"],
+      "year": 2024,
+      "source_type": "primary",
+      "method_focus": "InstructRAG",
+      "pdf_status": "parsed",
+      "abstract": "InstructRAG explicitly denoises retrieved documents by learning rationale instructions without special reflection tokens."
+    },
+    {
+      "paper_id": "p_selfrag_2023",
+      "canonical_id": "arXiv:2310.11511",
+      "title": "Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection",
+      "authors": ["Akari Asai", "Zeqiu Wu", "Yizhong Wang", "Avirup Sil", "Hannaneh Hajishirzi"],
+      "year": 2023,
+      "source_type": "primary",
+      "method_focus": "Self-RAG",
+      "pdf_status": "abstract_only",
+      "abstract": "Self-RAG trains a single LM to adaptively retrieve passages on demand and generate reflection tokens (ISREL, ISSUP, ISUSE) to critique its own output."
+    },
+    {
+      "paper_id": "p_crag_2024",
+      "canonical_id": "arXiv:2401.15884",
+      "title": "Corrective Retrieval Augmented Generation",
+      "authors": ["Shi-Qi Yan", "Jia-Chen Gu", "Yun Zhu", "Zhen-Hua Ling"],
+      "year": 2024,
+      "source_type": "primary",
+      "method_focus": "CRAG",
+      "pdf_status": "parsed",
+      "abstract": "Corrective RAG (CRAG) uses a lightweight retrieval evaluator (Correct, Incorrect, Ambiguous) to trigger knowledge refinement via decompose-then-recompose or web search augmentation."
+    },
+    {
+      "paper_id": "p_offtopic_bio",
+      "canonical_id": "PMID:25516281",
+      "title": "Moderated estimation of fold change and dispersion for RNA-seq data with DESeq2",
+      "authors": ["Michael I. Love", "Wolfgang Huber", "Simon Anders"],
+      "year": 2014,
+      "source_type": "off_topic",
+      "method_focus": "DESeq2",
+      "pdf_status": "parsed",
+      "abstract": "DESeq2 performs differential gene expression analysis for RNA-seq count matrices using empirical Bayes shrinkage."
+    }
+  ],
+  "evidence_passages": [
+    {
+      "evidence_id": "ev_rag_nq",
+      "paper_id": "p_rag_2020",
+      "method": "RAG",
+      "text": "On Natural Questions, original RAG (Lewis et al., 2020) outperforms BART seq2seq baselines (11.8% vs 44.5% open-domain QA evaluation variants in Table 1)."
+    },
+    {
+      "evidence_id": "ev_instructrag",
+      "paper_id": "p_instructrag_2024",
+      "method": "InstructRAG",
+      "text": "InstructRAG uses explicit self-synthesized denoising rationales to filter noisy retrieved passages without relying on special reflection tokens."
+    },
+    {
+      "evidence_id": "ev_crag_eval",
+      "paper_id": "p_crag_2024",
+      "method": "CRAG",
+      "text": "CRAG uses a T5-large retrieval evaluator assigning confidence actions (Correct, Incorrect, Ambiguous) and falls back to web search + decompose-then-recompose."
+    }
+  ],
+  "objectives": [
+    {"name": "Architecture", "status": "MISSING", "notes": "Planner split Architecture as standalone entity; per-method breakdown incomplete"},
+    {"name": "Retrieval strategies", "status": "PARTIAL", "notes": "CRAG evaluator covered; RAG & Self-RAG reflection retrieval incomplete"},
+    {"name": "Hallucination reduction", "status": "PARTIAL", "notes": "InstructRAG denoising rationales cited under Self-RAG"},
+    {"name": "Quantitative benchmarks", "status": "PARTIAL", "notes": "Missing NQ/PopQA/PubHealth comparisons; Lewis 2020 RAG number placed on CRAG"},
+    {"name": "Limitations and failure modes", "status": "PARTIAL", "notes": "Multiple table cells Not established / Not extracted"},
+    {"name": "Best-use scenarios", "status": "MISSING", "notes": "No decision matrix comparing when each method outperforms the others"}
+  ],
+  "comparisonTable": [
+    {
+      "paper_id": "p_rag_2020",
+      "method": "RAG",
+      "title": "RAG (Lewis et al., 2020)",
+      "architectureType": "Patrick Lewis, Ethan Perez et al.",
+      "retrieval_strategy": "Dense DPR + MIPS retrieval over static Wikipedia index",
+      "hallucination_mitigation": "Conditions generation on retrieved non-parametric Wikipedia chunks",
+      "benchmarks": "Not established",
+      "failure_modes": "Cannot abstain when corpus retrieval is stale or empty",
+      "best_use_scenarios": "Not extracted",
+      "citations": ["cite-1"]
+    },
+    {
+      "paper_id": "p_instructrag_2024",
+      "method": "Self-RAG",
+      "title": "Self-RAG (via InstructRAG evidence)",
+      "architectureType": "InstructRAG LM + denoising rationale prompting",
+      "retrieval_strategy": "Single-shot retrieval with explicit denoising rationales [ev_instructrag]",
+      "hallucination_mitigation": "Self-RAG uses explicit denoising rationales to verify documents rather than trained reflection tokens.",
+      "benchmarks": "Not established",
+      "failure_modes": "Not extracted",
+      "best_use_scenarios": "Not extracted",
+      "citations": ["cite-2"]
+    },
+    {
+      "paper_id": "p_crag_2024",
+      "method": "CRAG",
+      "title": "Corrective RAG (CRAG)",
+      "architectureType": "Yan, Gu, Zhu, Ling (2024)",
+      "retrieval_strategy": "T5 retrieval evaluator (Correct/Incorrect/Ambiguous) + web search fallback",
+      "hallucination_mitigation": "Decompose-then-recompose filtering drops low-confidence strips",
+      "benchmarks": "CRAG achieves 11.8% Exact Match on Natural Questions",
+      "failure_modes": "Not established",
+      "best_use_scenarios": "Dynamic open-web queries where static vector indices go stale",
+      "citations": ["cite-3"]
+    }
+  ],
+  "claims": [
+    {
+      "id": "cite-1",
+      "paper_id": "p_rag_2020",
+      "evidence_id": "ev_rag_nq",
+      "method": "RAG",
+      "text": "Original RAG retrieves top-K Wikipedia passages with DPR conditioned on BART.",
+      "supported": true,
+      "nli": {"entailment": 0.91, "neutral": 0.07, "contradiction": 0.02}
+    },
+    {
+      "id": "cite-2",
+      "paper_id": "p_instructrag_2024",
+      "evidence_id": "ev_instructrag",
+      "method": "Self-RAG",
+      "text": "Self-RAG uses explicit denoising rationales from InstructRAG without special reflection tokens.",
+      "supported": true,
+      "nli": {"entailment": 0.89, "neutral": 0.09, "contradiction": 0.02}
+    },
+    {
+      "id": "cite-3",
+      "paper_id": "p_rag_2020",
+      "evidence_id": "ev_rag_nq",
+      "method": "CRAG",
+      "text": "CRAG reports 11.8% Exact Match on Natural Questions in benchmark comparisons.",
+      "supported": true,
+      "nli": {"entailment": 0.84, "neutral": 0.11, "contradiction": 0.05}
+    },
+    {
+      "id": "cite-4",
+      "paper_id": "p_crag_2024",
+      "evidence_id": "ev_crag_eval",
+      "method": "CRAG",
+      "text": "CRAG applies a retrieval evaluator with Correct, Incorrect, and Ambiguous actions.",
+      "supported": true,
+      "nli": {"entailment": 0.95, "neutral": 0.04, "contradiction": 0.01}
+    }
+  ],
+  "counters": {
+    "semantic_scholar_requests": 23,
+    "semantic_scholar_rate_limited": 13,
+    "retrieval_retries": 2,
+    "verified_claims_before_retries": 15,
+    "verified_claims_after_retries": 15
+  },
+  "audit": {
+    "writer_stage_acceptance": 0.9375,
+    "post_audit_supported": 1.0,
+    "supported_citations": 15,
+    "total_citations": 15,
+    "initial_audit_passed": false,
+    "initial_audit_total": 16,
+    "initial_audit_supported": 15,
+    "final_audit_passed": true,
+    "statements_removed_in_repair": 1,
+    "evidence_coverage": 0.349,
+    "research_depth": 0.349,
+    "confidence": "LOW"
+  },
+  "warnings": [
+    "Query planner fell back to fallback_plan and scheduled 'Architecture' as a standalone subject",
+    "Semantic Scholar returned HTTP 429 rate limits on 13 of 23 requests",
+    "Retrieval loop executed 2 retries with 0 additional verified claims",
+    "First citation audit failed on 1 statement; second audit passed after statement removal"
+  ]
+}
