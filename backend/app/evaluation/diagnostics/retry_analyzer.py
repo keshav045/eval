@@ -87,6 +87,24 @@ def analyze_retries_and_repairs(
         pruned_count = max(pruned_count, removed)
         retry_overhead_ms += sp.duration_ms or 0.0
 
+    if not retry_spans and not repair_spans and report.stages:
+        for st in report.stages:
+            if not isinstance(st, dict):
+                continue
+            st_name = str(st.get("name") or "").lower()
+            st_dur = st.get("duration_ms")
+            if isinstance(st_dur, (int, float)) and st_dur >= 0 and (
+                "retry" in st_name or "rewrite_attempt" in st_name or "repair" in st_name
+            ):
+                retry_overhead_ms += float(st_dur)
+
+    has_stage_retry_dur = any(
+        isinstance(st, dict)
+        and isinstance(st.get("duration_ms"), (int, float))
+        and ("retry" in str(st.get("name") or "").lower() or "rewrite_attempt" in str(st.get("name") or "").lower())
+        for st in report.stages
+    )
+
     audit_results = [sp.outputs.get("passed") for sp in (trace.spans if trace else []) if sp.stage == "audit"]
     final_pass = report.audit.final_audit_passed is True or bool(audit_results and audit_results[-1] is True)
     if (audit_fail_spans or report.audit.initial_audit_passed is False) and pruned_count > 0 and final_pass:
@@ -109,9 +127,9 @@ def analyze_retries_and_repairs(
         )
 
     return {
-        "total_retries": max(len(retry_spans), int(c_retries or 0)),
+        "total_retries": max(len(retry_spans), len(report.retry_history), int(c_retries or 0)),
         "ineffective_retries": ineffective_retries,
-        "retry_overhead_ms": round(retry_overhead_ms, 2) if (retry_spans or repair_spans) else None,
+        "retry_overhead_ms": round(retry_overhead_ms, 2) if (retry_spans or repair_spans or has_stage_retry_dur) else None,
         "statements_removed_in_repair": pruned_count,
         "findings": findings,
     }

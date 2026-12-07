@@ -197,3 +197,39 @@ def test_report_audit_citation_namespace_disjoint_vs_collision_and_pii_redaction
     serialized = json.dumps(leaky_detail)
     assert raw_email not in serialized
     assert raw_secret not in serialized
+
+
+def test_rag_pipeline_endpoint_evaluates_real_st_nested_export(isolated_client, alpha_admin_headers):
+    fixture_path = Path(__file__).resolve().parents[1] / "fixtures" / "researchlens_st_nested_export.json"
+    raw_nested = json.loads(fixture_path.read_text(encoding="utf-8"))
+
+    resp = isolated_client.post(
+        "/v1/evaluations/rag",
+        headers=alpha_admin_headers,
+        json={"dataset_name": "st-2864616a26-nested", "report_json": raw_nested},
+    )
+    assert resp.status_code == 202
+    detail = isolated_client.get(
+        f"/v1/evaluations/{resp.json()['run_id']}", headers=alpha_admin_headers
+    ).json()
+    assert detail["status"] == "COMPLETED"
+    metrics = detail["metrics"]
+    rq = metrics["rag_quality"]
+    perf = metrics["system_performance"]
+    td = metrics["trace_diagnostics"]
+
+    assert rq["grade"] == "FAILED"
+    assert rq["research_confidence"] == "LOW"
+    assert rq["claim_verdict_counts"]["OFF_TOPIC_IRRELEVANT"] == 2
+    assert set(next(iter(rq["coverage_matrix"].values())).keys()) == {"RAG", "FAISS", "BM25"}
+    assert perf["total_runtime_ms"] == 160579.0
+    assert perf["retry_overhead_ms"] == 90433.0
+    assert td["rate_limited_requests"] == 16
+    assert td["total_retrieval_requests"] == 53
+
+    top_defect_ids = {f["id"] for f in metrics["report_audit"]["structural_defects"]}
+    assert "trace:planner_fallback:embedded" in top_defect_ids
+    assert "trace:bogus_standalone_subject:embedded" in top_defect_ids
+    assert "citation:namespace_collision:cite-1" in top_defect_ids
+    assert "consistency:nli_argmax_mislabeling:nli_results[0]" in top_defect_ids
+    assert "consistency:false_metric_extraction:evidence_passages[6]" in top_defect_ids

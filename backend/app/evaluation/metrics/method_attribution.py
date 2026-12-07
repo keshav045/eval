@@ -38,7 +38,13 @@ def extract_target_methods(report: NormalizedResearchReport) -> list[str]:
             candidates.insert(0, "RAG")
         for row in report.comparison_table:
             method = canonicalize_method_name(row.method)
-            if method and re.search(rf"(?<!\w){re.escape(method.casefold())}(?!\w)", question):
+            if (
+                method
+                and method.casefold() != "citations"
+                and "?" not in method
+                and len(method.split()) <= 5
+                and re.search(rf"(?<!\w){re.escape(method.casefold())}(?!\w)", question)
+            ):
                 candidates.append(method)
 
     unique: dict[str, str] = {}

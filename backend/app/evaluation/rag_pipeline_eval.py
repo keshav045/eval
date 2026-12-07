@@ -195,8 +195,19 @@ def evaluate_rag_pipeline(
         trace_diag=trace_diag,
     )
 
-    structural_defects = _redact_findings(agg["structural_defects"], pii_detector, secret_detector)
-    quality_warnings = _redact_findings(agg["quality_warnings"], pii_detector, secret_detector)
+    def _finding_sort_key(item: dict[str, Any]) -> tuple[int, int]:
+        sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}.get(str(item.get("severity") or "").lower(), 4)
+        is_cell_placeholder = 1 if str(item.get("id") or "").startswith("hygiene:placeholder:") else 0
+        return (sev_rank, is_cell_placeholder)
+
+    structural_defects = sorted(
+        _redact_findings(agg["structural_defects"], pii_detector, secret_detector),
+        key=_finding_sort_key,
+    )
+    quality_warnings = sorted(
+        _redact_findings(agg["quality_warnings"], pii_detector, secret_detector),
+        key=_finding_sort_key,
+    )
     all_findings = structural_defects + quality_warnings
 
     failures_counter: Counter[str] = Counter()

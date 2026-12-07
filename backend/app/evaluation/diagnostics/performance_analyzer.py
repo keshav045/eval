@@ -9,6 +9,25 @@ from backend.app.evaluation.ingestion.schema_validator import NormalizedResearch
 from backend.app.evaluation.metrics.security_metrics import percentile
 
 
+def _classify_stage_name(raw_name: str) -> str:
+    low = (raw_name or "").lower()
+    if "retry" in low or "rewrite_attempt" in low:
+        return "retry"
+    if "plan" in low or "decompose" in low:
+        return "query_planning"
+    if "audit" in low:
+        return "audit"
+    if "repair" in low or "prune" in low:
+        return "repair"
+    if "verif" in low or "rerank" in low or "nli" in low:
+        return "verification"
+    if "retriev" in low or "search" in low or "fetch" in low:
+        return "retrieval"
+    if "synth" in low or "generat" in low or "write" in low:
+        return "generation"
+    return "other"
+
+
 def analyze_pipeline_performance(
     report: NormalizedResearchReport,
     trace: NormalizedTrace | None = None,
@@ -28,8 +47,25 @@ def analyze_pipeline_performance(
                 stage_durations[sp.stage] += sp.duration_ms
             if sp.status == "error" or sp.error:
                 error_count += 1
+    elif report.stages:
+        for st in report.stages:
+            if not isinstance(st, dict):
+                continue
+            dur = st.get("duration_ms")
+            if isinstance(dur, (int, float)) and dur >= 0:
+                stage_durations[_classify_stage_name(str(st.get("name") or st.get("stage") or ""))] += float(dur)
+            if st.get("error"):
+                error_count += 1
 
-    total_runtime_ms = trace.total_duration_ms if trace is not None else None
+    raw_elapsed = report.counters.get("total_elapsed_ms")
+    if trace is not None:
+        total_runtime_ms = trace.total_duration_ms
+    elif isinstance(raw_elapsed, (int, float)) and raw_elapsed >= 0:
+        total_runtime_ms = float(raw_elapsed)
+    elif stage_durations:
+        total_runtime_ms = round(sum(stage_durations.values()), 2)
+    else:
+        total_runtime_ms = None
     retrieval_latency_ms = (
         round(stage_durations.get("retrieval", 0.0) + stage_durations.get("retry", 0.0), 2)
         if ("retrieval" in stage_durations or "retry" in stage_durations)

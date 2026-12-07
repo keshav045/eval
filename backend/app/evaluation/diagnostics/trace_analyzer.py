@@ -21,6 +21,7 @@ _STANDALONE_DIMENSION_NAMES = {
     "quantitative benchmarks",
     "limitations",
     "failure modes",
+    "citations",
 }
 
 
@@ -151,6 +152,51 @@ def analyze_trace_and_pipeline(
                     "message": f"Trace stage '{sp.stage}' failed ({sp.error or 'error status'}).",
                 }
             )
+
+    if not any(sp.stage == "query_planning" for sp in (trace.spans if trace else [])):
+        planner = report.counters.get("planner") if isinstance(report.counters, dict) else None
+        if isinstance(planner, dict):
+            if planner.get("plan_source") == "fallback":
+                findings.append(
+                    {
+                        "id": "trace:planner_fallback:embedded",
+                        "category": "trace_diagnostics",
+                        "defect_kind": "structural_defect",
+                        "severity": "high",
+                        "stage": "query_planning",
+                        "span_id": None,
+                        "json_path": "counters.planner",
+                        "confidence": 0.97,
+                        "message": "Query planner fell back to fallback_plan instead of structured comparison decomposition.",
+                    }
+                )
+            obj_labels = [
+                str(o.get("label") or o.get("name") or "").strip()
+                for o in (planner.get("objectives") or [])
+                if isinstance(o, dict)
+            ]
+            bad_subjects = [
+                lbl
+                for lbl in obj_labels
+                if lbl.lower() in _STANDALONE_DIMENSION_NAMES or ("?" in lbl and len(lbl.split()) >= 6)
+            ]
+            if bad_subjects:
+                findings.append(
+                    {
+                        "id": "trace:bogus_standalone_subject:embedded",
+                        "category": "trace_diagnostics",
+                        "defect_kind": "structural_defect",
+                        "severity": "high",
+                        "stage": "query_planning",
+                        "span_id": None,
+                        "json_path": "counters.planner.objectives",
+                        "confidence": 0.96,
+                        "message": (
+                            f"Planner treated non-method/dimension string(s) {bad_subjects} as standalone research subject(s) "
+                            "instead of pairing comparison facets per method."
+                        ),
+                    }
+                )
 
     repeat_count = sum(count - 1 for count in verification_inputs.values())
     if repeat_count:

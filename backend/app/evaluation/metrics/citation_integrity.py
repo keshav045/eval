@@ -160,9 +160,9 @@ def evaluate_citation_integrity(
         for cid in dict.fromkeys(extracted):
             total_refs += 1
             scoped_id = f"{row.citation_namespace}::{cid}" if row.citation_namespace else cid
-            if row.paper_id:
-                id_bindings[scoped_id].add(row.paper_id)
-                id_locations[scoped_id].append(f"comparisonTable[{r_idx}]")
+            target = row.paper_id or row.title or f"row_{r_idx}"
+            id_bindings[scoped_id].add(target)
+            id_locations[scoped_id].append(f"comparisonTable[{r_idx}]")
             if (row.citation_namespace, cid) in known_claim_ids or (
                 not row.citation_namespace and (paper_counts[cid] == 1 or evidence_counts[cid] == 1)
             ):

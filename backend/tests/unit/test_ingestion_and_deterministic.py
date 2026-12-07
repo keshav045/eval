@@ -131,3 +131,34 @@ def test_citation_integrity_separates_resolution_support_attribution_and_coverag
     assert cit["attribution_accuracy"] == 0.5  # 2/4 claims have mismatched methods (cite-2 InstructRAG->Self-RAG, cite-3 RAG->CRAG)
     assert cit["evidence_coverage"] == 0.349
     assert cit["collision_count"] == 1
+
+
+def test_real_st_nested_export_ingests_and_detects_nested_anomalies():
+    with pytest.raises(ValueError, match="Field 'papers\\[0\\]' must be a JSON object"):
+        load_and_normalize_report({"question": "Q", "papers": ["bad-entry"]})
+
+    raw_report = json.loads((FIXTURES_DIR / "researchlens_st_nested_export.json").read_text(encoding="utf-8"))
+    report, report_hash = load_and_normalize_report(raw_report)
+    assert len(report_hash) == 64
+    assert report.investigation_id == "st-2864616a26"
+    assert len(report.papers) == 12
+    assert len(report.comparison_table) == 11
+    assert len(report.claims) == 10
+    assert len(report.evidence_passages) == 15
+    assert len(report.objectives) == 5
+    assert len(report.retry_history) == 2
+    assert len(report.stages) == 16
+
+    cons = evaluate_consistency_and_hygiene(report, completeness_score=0.2)
+    defect_ids = {d["id"] for d in cons["structural_defects"]}
+    warning_ids = {w["id"] for w in cons["quality_warnings"]}
+    for idx in range(6):
+        assert f"hygiene:author_in_arch:comparisonTable[{idx}].architectureType" in defect_ids
+    assert "consistency:nli_argmax_mislabeling:nli_results[0]" in defect_ids
+    assert "consistency:false_metric_extraction:evidence_passages[6]" in defect_ids
+    assert "consistency:audit_vs_depth" in defect_ids
+    assert any(wid.startswith("hygiene:non_english_claim:") for wid in warning_ids)
+
+    cit = evaluate_citation_integrity(report)
+    assert cit["collision_count"] >= 1
+    assert any("namespace_collision:cite-1" in f["id"] for f in cit["findings"])

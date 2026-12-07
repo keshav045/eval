@@ -18,7 +18,7 @@ DEFAULT_DIMENSION_ALIASES: dict[str, tuple[str, ...]] = {
     "architecture": ("architectureType", "architecture_type", "architecture"),
     "retrieval_strategy": ("retrieval_strategy", "retrieval", "mechanism"),
     "hallucination_mitigation": ("hallucination_mitigation", "hallucination_reduction", "hallucination"),
-    "benchmarks": ("benchmarks", "quantitative_benchmarks", "results"),
+    "benchmarks": ("benchmarks", "benchmark", "reported_result", "quantitative_benchmarks", "results", "f1Score", "mapScore"),
     "failure_modes": ("failure_modes", "limitations", "limitations_and_failure_modes"),
     "best_use_scenarios": ("best_use_scenarios", "when_to_use", "outperforms"),
 }
@@ -134,10 +134,18 @@ def evaluate_completeness(
                         r
                         for r in report.comparison_table
                         if (canonicalize_method_name(r.method) or "").casefold() == method.casefold()
-                        or (not r.method and method.lower() in r.title.lower())
                     ),
                     None,
                 )
+                if row is None:
+                    row = next(
+                        (
+                            r
+                            for r in report.comparison_table
+                            if not r.method and method.lower() in r.title.lower()
+                        ),
+                        None,
+                    )
                 row_path = f"comparisonTable[{row.row_index}]" if row else "comparisonTable"
                 raw_val = _extract_cell_for_dimension(row, dim)
                 paper = paper_map.get(row.paper_id) if (row and row.paper_id) else None

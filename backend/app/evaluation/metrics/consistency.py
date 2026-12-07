@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from backend.app.evaluation.ingestion.schema_validator import NormalizedResearchReport
@@ -345,7 +346,7 @@ def evaluate_consistency_and_hygiene(
             )
 
     for idx, p in enumerate(report.papers):
-        if p.pdf_status in {"invalid_pdf_header", "failed", "abstract_only", "timeout"}:
+        if p.pdf_status.lower() in {"invalid_pdf_header", "failed", "abstract_only", "timeout", "http_403"}:
             quality_warnings.append(
                 {
                     "id": f"consistency:pdf_degraded:papers[{idx}]",
@@ -357,6 +358,90 @@ def evaluate_consistency_and_hygiene(
                     "message": f"Paper '{p.paper_id}' used fallback pdf_status='{p.pdf_status}'.",
                 }
             )
+
+    if audit.writer_stage_acceptance is not None and audit.writer_stage_acceptance < 0.70:
+        quality_warnings.append(
+            {
+                "id": "consistency:low_writer_acceptance",
+                "category": "consistency",
+                "defect_kind": "quality_warning",
+                "severity": "medium",
+                "json_path": "audit.writer_stage_acceptance",
+                "confidence": 0.95,
+                "message": (
+                    f"Writer-stage evidence check accepted only {round(audit.writer_stage_acceptance * 100, 1)}% "
+                    "of draft statements."
+                ),
+            }
+        )
+
+    # Check NLI telemetry logs (e.g. debug.removed_sentences) for argmax/neutral logged as entailment_score
+    for idx, item in enumerate(report.nli_results):
+        if not isinstance(item, dict):
+            continue
+        ent_score = item.get("entailment_score")
+        verdict = str(item.get("verdict") or "").strip().lower()
+        reason_txt = str(item.get("reasoning") or item.get("reason") or "").lower()
+        if (
+            isinstance(ent_score, (int, float))
+            and verdict in {"neutral", "contradiction"}
+            and ent_score >= 0.75
+            and (verdict in reason_txt or "entailment" in reason_txt)
+        ):
+            _record_check(False)
+            structural_defects.append(
+                {
+                    "id": f"consistency:nli_argmax_mislabeling:nli_results[{idx}]",
+                    "category": "consistency",
+                    "defect_kind": "structural_defect",
+                    "severity": "high",
+                    "json_path": f"nli_results[{idx}]",
+                    "confidence": 0.98,
+                    "message": (
+                        f"NLI logging defect: non-entailing verdict '{verdict}' recorded as "
+                        f"entailment_score={ent_score:.3f} (argmax class probability confused with entailment)."
+                    ),
+                }
+            )
+
+    # Check extracted evidence metric annotations against section headings (e.g. "4.3 Jeopardy..." -> BLEU 4.3)
+    for idx, ev in enumerate(report.evidence_passages):
+        val = getattr(ev, "value", None)
+        metric_name = getattr(ev, "metric_name", None)
+        if val is not None and metric_name and ev.text:
+            val_str = str(val).strip()
+            if val_str and re.match(rf"^\s*{re.escape(val_str)}\s+[A-Z][A-Za-z]+", ev.text):
+                _record_check(False)
+                structural_defects.append(
+                    {
+                        "id": f"consistency:false_metric_extraction:evidence_passages[{idx}]",
+                        "category": "consistency",
+                        "defect_kind": "structural_defect",
+                        "severity": "high",
+                        "json_path": f"evidence_passages[{idx}]",
+                        "confidence": 0.96,
+                        "message": (
+                            f"Section numbering '{val_str}' falsely extracted as quantitative metric "
+                            f"'{metric_name}={val_str}' from passage heading."
+                        ),
+                    }
+                )
+
+    # Detect non-English claim leakage inside predominantly English reports
+    if report.question.isascii():
+        for idx, claim in enumerate(report.claims):
+            if claim.text and any(ch in claim.text for ch in "ğışçöüĞİŞÇÖÜ"):
+                quality_warnings.append(
+                    {
+                        "id": f"hygiene:non_english_claim:claims[{idx}]",
+                        "category": "output_hygiene",
+                        "defect_kind": "quality_warning",
+                        "severity": "medium",
+                        "json_path": f"claims[{idx}].text",
+                        "confidence": 0.97,
+                        "message": "Non-English (Turkish) source claim included verbatim inside an English research report.",
+                    }
+                )
 
     # Compute transparent consistency & hygiene scores
     consistency_defects = [d for d in structural_defects if d["category"] == "consistency"]

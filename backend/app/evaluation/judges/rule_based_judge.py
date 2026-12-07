@@ -25,17 +25,26 @@ PLACEHOLDER_CELLS = {
 PDF_ARTIFACT_RE = re.compile(
     r"(?:(?<=\s)|(?<=^))\d{1,2}(?:In|The|However|Although|Note|We|This|For|See|As|But|Because|When|Where|It|To|Figure|Table|Section)\b"
     r"|[\ufb00-\ufb06\ufffd\u0000]"
-    r"|\b[a-z]{3,}-[ \t]+\n?[a-z]{3,}\b"
+    r"|\b[a-z]{3,}-[ \t]+\n?(?:[a-z]{3,}|\d{1,2}https?://)"
+    r"|\barXiv:\d{4}\.\d+(?:v\d+)?\s+\[[^\]]+\]"
 )
 
 ET_AL_RE = re.compile(r"\bet\s+al\.?(?:\s*\(?\d{4}\)?)?", re.IGNORECASE)
+_NAME_PART = r"[A-Z\u00c0-\u00de][a-zA-Z\u00c0-\u024f\u2010-\u2015'-]{1,24}(?:\s+(?:[A-Z\u00c0-\u00de]\.?|[a-zA-Z\u00c0-\u024f\u2010-\u2015'-]{1,24})){0,3}"
 AUTHOR_LIST_RE = re.compile(
-    r"^(?:[A-Z][a-zA-Z-]{1,20}(?:\s+[A-Z]\.?)?(?:,\s*|\s+&\s+|\s+and\s+)){1,}[A-Z][a-zA-Z-]{1,20}(?:,?\s*\(?\d{4}\)?)?$"
+    rf"^(?:{_NAME_PART}(?:,\s*|\s+&\s+|\s+and\s+)){{1,}}{_NAME_PART}(?:,?\s*\(?\d{{4}}\)?)?$"
+)
+SINGLE_AUTHOR_NAME_RE = re.compile(
+    r"^[A-Z\u00c0-\u00de][a-zA-Z\u00c0-\u024f]{1,20}\s+(?:[A-Z]\.?\s+)?[A-Z\u00c0-\u00de][a-zA-Z\u00c0-\u024f]{1,20}(?:,?\s*\(?\d{4}\)?)?$"
 )
 ARCH_TECH_KEYWORDS = {
-    "transformer", "decoder", "encoder", "moe", "dense", "seq2seq", "pipeline",
-    "dpr", "bart", "t5", "lm", "llm", "retriever", "evaluator", "glm", "lstm", "cnn",
-    "ssm", "hybrid", "critic", "reflection", "rag", "agent", "memory", "parametric",
+    "transformer", "decoder", "encoder", "moe", "dense", "sparse", "seq2seq", "pipeline",
+    "dpr", "bart", "t5", "lm", "llm", "retriever", "retrieval", "evaluator", "glm", "lstm", "cnn",
+    "ssm", "hybrid", "critic", "reflection", "rag", "agent", "memory", "parametric", "neural",
+    "network", "search", "index", "graph", "tree", "vector", "reranker", "ranker", "attention",
+    "modular", "hierarchical", "faiss", "bm25", "generative", "extractive", "autoregressive",
+    "stage", "path", "tower", "stream", "branch", "layer", "routing", "router", "fusion",
+    "lexical", "semantic", "dual", "bi-encoder", "cross-encoder", "late", "chunk",
 }
 
 CITE_ID_RE = re.compile(r"\bcite-[A-Za-z0-9_.-]+\b", re.IGNORECASE)
@@ -111,6 +120,15 @@ def is_author_string_in_architecture(value: str) -> bool:
         return True
     if AUTHOR_LIST_RE.match(stripped) and not has_tech:
         return True
+    if SINGLE_AUTHOR_NAME_RE.match(stripped) and not has_tech:
+        return True
+    if "," in stripped and not has_tech:
+        parts = [p.strip() for p in stripped.split(",") if p.strip()]
+        if len(parts) >= 2 and all(
+            1 <= len(p.split()) <= 4 and not any(ch.isdigit() for ch in p) and p[0].isupper()
+            for p in parts
+        ):
+            return True
     # Parenthetical year with comma-separated Proper Names only (e.g. "Yan, Gu, Zhu, Ling (2024)")
     if re.search(r"\(\d{4}\)", stripped) and "," in stripped and not has_tech:
         return True
