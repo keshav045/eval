@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any
 
 from backend.app.evaluation.ingestion.schema_validator import NormalizedResearchReport
@@ -14,7 +14,9 @@ from backend.app.evaluation.judges.rule_based_judge import (
 )
 
 
-def evaluate_citation_integrity(report: NormalizedResearchReport) -> dict[str, Any]:
+def evaluate_citation_integrity(
+    report: NormalizedResearchReport, *, faithfulness: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """
     Verify citation resolution, claim support, attribution accuracy, coverage, and namespace isolation.
 
@@ -22,7 +24,9 @@ def evaluate_citation_integrity(report: NormalizedResearchReport) -> dict[str, A
     """
     paper_map = {p.paper_id: p for p in report.papers}
     evidence_map = {e.evidence_id: e for e in report.evidence_passages}
-    known_claim_ids = {c.citation_id for c in report.claims if c.citation_id}
+    known_claim_ids = {(c.namespace, c.citation_id) for c in report.claims if c.citation_id}
+    paper_counts = Counter(p.paper_id for p in report.papers)
+    evidence_counts = Counter(e.evidence_id for e in report.evidence_passages)
     findings: list[dict[str, Any]] = []
 
     resolved_refs = 0
@@ -48,7 +52,7 @@ def evaluate_citation_integrity(report: NormalizedResearchReport) -> dict[str, A
         # Check paper_id and evidence_id resolution
         if claim.paper_id:
             total_refs += 1
-            if paper is not None:
+            if paper is not None and paper_counts[claim.paper_id] == 1:
                 resolved_refs += 1
             else:
                 findings.append(
@@ -65,9 +69,8 @@ def evaluate_citation_integrity(report: NormalizedResearchReport) -> dict[str, A
 
         if claim.evidence_id:
             total_refs += 1
-            if ev is not None:
-                resolved_refs += 1
-                if claim.paper_id and ev.paper_id and ev.paper_id != claim.paper_id:
+            if ev is not None and evidence_counts[claim.evidence_id] == 1:
+                if claim.paper_id and ev.paper_id != claim.paper_id:
                     findings.append(
                         {
                             "id": f"citation:evidence_paper_mismatch:claims[{idx}]",
@@ -79,6 +82,8 @@ def evaluate_citation_integrity(report: NormalizedResearchReport) -> dict[str, A
                             "message": f"Evidence '{claim.evidence_id}' belongs to paper '{ev.paper_id}', not '{claim.paper_id}'.",
                         }
                     )
+                else:
+                    resolved_refs += 1
             else:
                 findings.append(
                     {
@@ -98,14 +103,7 @@ def evaluate_citation_integrity(report: NormalizedResearchReport) -> dict[str, A
             id_locations[scoped_id].append(f"claims[{idx}]")
 
         # Claim support check
-        nli_ent = claim.nli.get("entailment") if claim.nli else None
-        nli_con = claim.nli.get("contradiction") if claim.nli else None
-        is_supported = claim.supported is True and not (nli_con is not None and nli_ent is not None and nli_con > nli_ent)
-        if claim.supported is None and nli_ent is not None:
-            is_supported = nli_ent >= 0.5 and (nli_con or 0.0) < nli_ent
-        if is_supported:
-            supported_claims += 1
-        elif claim.supported is False:
+        if claim.supported is False:
             findings.append(
                 {
                     "id": f"citation:unsupported_claim:claims[{idx}]",
@@ -165,7 +163,9 @@ def evaluate_citation_integrity(report: NormalizedResearchReport) -> dict[str, A
             if row.paper_id:
                 id_bindings[scoped_id].add(row.paper_id)
                 id_locations[scoped_id].append(f"comparisonTable[{r_idx}]")
-            if cid in known_claim_ids or cid in paper_map or cid in evidence_map or row.citation_namespace:
+            if (row.citation_namespace, cid) in known_claim_ids or (
+                not row.citation_namespace and (paper_counts[cid] == 1 or evidence_counts[cid] == 1)
+            ):
                 resolved_refs += 1
             else:
                 findings.append(
@@ -200,18 +200,13 @@ def evaluate_citation_integrity(report: NormalizedResearchReport) -> dict[str, A
             )
 
     # Separate rates cleanly (Section 10)
-    if total_refs == 0 and report.audit.total_citations:
-        resolved_refs = report.audit.supported_citations or 0
-        total_refs = report.audit.total_citations
-    citation_resolution_rate = round(resolved_refs / total_refs, 4) if total_refs > 0 else 1.0
-
-    if report.audit.supported_citations is not None and report.audit.total_citations and report.audit.total_citations > 0 and total_claims == 0:
-        claim_sup_num = report.audit.supported_citations
-        claim_sup_den = report.audit.total_citations
-    else:
-        claim_sup_num = supported_claims
-        claim_sup_den = total_claims
-    claim_support_rate = round(claim_sup_num / claim_sup_den, 4) if claim_sup_den > 0 else 1.0
+    citation_resolution_rate = round(resolved_refs / total_refs, 4) if total_refs else None
+    if faithfulness is None:
+        from backend.app.evaluation.metrics.faithfulness import evaluate_faithfulness_claims
+        faithfulness = evaluate_faithfulness_claims(report)
+    claim_sup_num = faithfulness["verdict_counts"]["SUPPORTED"]
+    claim_sup_den = total_claims
+    claim_support_rate = round(claim_sup_num / claim_sup_den, 4) if claim_sup_den else None
 
     attribution_accuracy = round(attributed_claims / attributable_claims, 4) if attributable_claims > 0 else None
 
@@ -226,11 +221,8 @@ def evaluate_citation_integrity(report: NormalizedResearchReport) -> dict[str, A
     # Aggregate citation integrity sub-score without conflating with research completeness/depth,
     # yet factoring in collisions, unresolved references, and attribution accuracy when present.
     collision_penalty = 0.20 * collision_count
-    components = [citation_resolution_rate, claim_support_rate]
-    if attribution_accuracy is not None:
-        components.append(attribution_accuracy)
-    raw_score = (sum(components) / len(components)) - collision_penalty
-    score = round(max(0.0, min(1.0, raw_score)), 4)
+    components = [v for v in (citation_resolution_rate, claim_support_rate, attribution_accuracy) if v is not None]
+    score = round(max(0.0, sum(components) / len(components) - collision_penalty), 4) if components else None
 
     return {
         "score": score,

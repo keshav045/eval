@@ -1,4 +1,4 @@
-"""Strict Pydantic v2 schemas for normalized ResearchLens reports and LangSmith traces."""
+"""Strict Pydantic v2 schemas for normalized RAG reports and LangSmith traces."""
 
 from __future__ import annotations
 
@@ -99,6 +99,7 @@ class NormalizedResearchReport(BaseModel):
     status: str = "unknown"
     schema_version: str = "1.0"
     question: str
+    target_methods: list[str] | None = None
     report_text: str = ""
     overall_model_score: float | None = None
     research_confidence: str | float | None = None
@@ -144,6 +145,7 @@ class NormalizedTrace(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     trace_id: str = "unknown"
+    investigation_id: str | None = None
     project_name: str = ""
     status: str = "unknown"
     total_duration_ms: float | None = None

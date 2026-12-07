@@ -16,12 +16,15 @@ from backend.app.database.session import get_db, get_session_factory
 from backend.app.dependencies import resolve_policy_config
 from backend.app.evaluation.answer_quality import CHECK_VERSION, execute_answer_run, parse_answer_cases
 from backend.app.evaluation.benchmark_runner import execute_evaluation_run
+from backend.app.evaluation.chatbot_endpoint import MAX_CONNECTED_CASES, validate_chatbot_endpoint
 from backend.app.evaluation.dataset_loader import EvaluationExample, parse_jsonl_examples
 from backend.app.evaluation.overall_eval import (
     OVERALL_EVAL_VERSION,
     execute_overall_run,
+    get_connected_starter_jsonl,
     get_starter_overall_jsonl,
     parse_overall_cases,
+    validate_connected_cases,
 )
 from backend.app.evaluation.rag_pipeline_eval import (
     execute_rag_pipeline_run,
@@ -41,11 +44,13 @@ from backend.app.schemas import (
     ReliabilityEvaluationRequest,
     ResearchReportAuditRequest,
 )
-from backend.app.security.authentication import require_scope
+from backend.app.security.authentication import SlidingWindowRateLimiter, check_rate_limit, require_scope
 
 
 router = APIRouter(prefix="/v1/evaluations", tags=["evaluations"])
 _eval_execution_lock = threading.Lock()
+_connected_slots = threading.BoundedSemaphore(4)
+_connected_rate_limiter = SlidingWindowRateLimiter()
 
 
 def _execute_evaluation_run_serialized(**kwargs: Any) -> None:
@@ -56,6 +61,13 @@ def _execute_evaluation_run_serialized(**kwargs: Any) -> None:
 def _execute_overall_run_serialized(**kwargs: Any) -> None:
     with _eval_execution_lock:
         execute_overall_run(**kwargs)
+
+
+def _execute_connected_run(**kwargs: Any) -> None:
+    try:
+        execute_overall_run(**kwargs)
+    finally:
+        _connected_slots.release()
 
 
 def _execute_rag_pipeline_serialized(**kwargs: Any) -> None:
@@ -139,7 +151,6 @@ def _queue_rag_pipeline_run(
         policy_version="none",
         config={
             "dataset_name": payload.dataset_name,
-            "investigation_id": normalized_report.investigation_id,
             "report_hash": report_hash,
             "trace_present": normalized_trace is not None,
             "required_dimensions": payload.required_dimensions,
@@ -152,6 +163,7 @@ def _queue_rag_pipeline_run(
         report=normalized_report,
         report_hash=report_hash,
         trace=normalized_trace,
+        semantic_judge=payload.semantic_judge,
         expected_question=payload.expected_question,
         required_dimensions=payload.required_dimensions,
         reference_answer=payload.reference_answer,
@@ -325,9 +337,10 @@ def launch_answer_evaluation(
 
 @router.get("/overall/starter")
 async def get_overall_starter_dataset(
+    connected: bool = False,
     _identity: IdentityContext = Depends(require_scope("evaluations:run")),
 ) -> dict[str, Any]:
-    return {"jsonl_content": get_starter_overall_jsonl()}
+    return {"jsonl_content": get_connected_starter_jsonl() if connected else get_starter_overall_jsonl()}
 
 
 @router.post("/overall", status_code=status.HTTP_202_ACCEPTED)
@@ -342,158 +355,72 @@ async def evaluate_overall_model(
     policy_cfg = resolve_policy_config(db, target_identity, payload.policy_id)
     policy_version = str(policy_cfg.get("version", "1.0.0"))
     settings = get_settings()
-    max_cases = min(settings.max_uploaded_eval_samples, 100) if payload.mode == "live_model" else settings.max_uploaded_eval_samples
+    connected = payload.mode == "connected"
+    mode_limit = {"connected": MAX_CONNECTED_CASES, "live_model": 100}.get(payload.mode)
+    max_cases = min(settings.max_uploaded_eval_samples, mode_limit or settings.max_uploaded_eval_samples)
     try:
+        if connected != (payload.endpoint is not None):
+            raise ValueError("The connected mode requires an endpoint. Use that mode to submit an endpoint.")
+        if payload.endpoint is not None:
+            validate_chatbot_endpoint(payload.endpoint)
         cases, dataset_hash = parse_overall_cases(
             payload.jsonl_content, max_cases, require_answers=(payload.mode == "captured")
         )
+        if connected:
+            validate_connected_cases(cases)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"error": "INVALID_OVERALL_DATASET", "message": str(exc)},
         ) from exc
 
-    run = EvaluationRepository(db).create_run(
-        application_id=target_app,
-        dataset_version=f"overall:{payload.dataset_name}",
-        model_version=f"{OVERALL_EVAL_VERSION}:{payload.mode}",
-        policy_version=policy_version,
-        config={
-            "dataset_name": payload.dataset_name,
-            "mode": payload.mode,
-            "source_model": payload.source_model,
-            "sample_count": len(cases),
-            "dataset_hash": dataset_hash,
-        },
-    )
-    background_tasks.add_task(
-        _execute_overall_run_serialized,
-        run_id=run.id,
-        session_factory=get_session_factory(),
-        cases=cases,
-        dataset_hash=dataset_hash,
-        mode=payload.mode,
-        system_prompt=payload.system_prompt,
-        source_model=payload.source_model,
-        identity=target_identity,
-        policy_config=policy_cfg,
-    )
-    return {
-        "run_id": run.id,
-        "application_id": run.application_id,
-        "status": run.status,
-        "dataset_version": run.dataset_version,
-        "policy_version": run.policy_version,
-    }
-
-
-def _queue_rag_pipeline_run(
-    *,
-    db: Session,
-    background_tasks: BackgroundTasks,
-    identity: IdentityContext,
-    payload: ResearchReportAuditRequest,
-    dataset_prefix: str = "report",
-) -> dict[str, Any]:
-    target_app = _resolve_target_app_id(db, identity, payload.application_id)
-    try:
-        normalized_report, report_hash, normalized_trace = parse_rag_inputs(
-            payload.report_json, payload.langsmith_trace
+    if connected:
+        allowed, retry_after = check_rate_limit(
+            settings, _connected_rate_limiter, f"connected-evaluation:{identity.tenant_id}", 3
         )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={"error": "INVALID_RESEARCH_REPORT", "message": str(exc)},
-        ) from exc
-
-    run = EvaluationRepository(db).create_run(
-        application_id=target_app,
-        dataset_version=f"{dataset_prefix}:{payload.dataset_name}",
-        model_version=REPORT_AUDIT_VERSION,
-        policy_version="none",
-        config={
-            "dataset_name": payload.dataset_name,
-            "investigation_id": normalized_report.investigation_id,
-            "report_hash": report_hash,
-            "trace_present": normalized_trace is not None,
-            "required_dimensions": payload.required_dimensions,
-        },
-    )
-    background_tasks.add_task(
-        _execute_rag_pipeline_serialized,
-        run_id=run.id,
-        session_factory=get_session_factory(),
-        report=normalized_report,
-        report_hash=report_hash,
-        trace=normalized_trace,
-        expected_question=payload.expected_question,
-        required_dimensions=payload.required_dimensions,
-        reference_answer=payload.reference_answer,
-        expected_topics=payload.expected_topics,
-    )
-    return {
-        "run_id": run.id,
-        "application_id": run.application_id,
-        "status": run.status,
-        "dataset_version": run.dataset_version,
-        "policy_version": run.policy_version,
-    }
-
-
-@router.get("/report-audit/starter")
-@router.get("/rag/starter")
-async def get_report_audit_starter(
-    _identity: IdentityContext = Depends(require_scope("evaluations:run")),
-) -> dict[str, Any]:
-    return {"report_json": STARTER_RESEARCH_REPORT_JSON}
-
-
-@router.post("/report-audit", status_code=status.HTTP_202_ACCEPTED)
-async def audit_research_report(
-    payload: ResearchReportAuditRequest,
-    background_tasks: BackgroundTasks,
-    identity: IdentityContext = Depends(require_scope("evaluations:run")),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    return _queue_rag_pipeline_run(
-        db=db, background_tasks=background_tasks, identity=identity, payload=payload, dataset_prefix="report"
-    )
-
-
-@router.post("/rag", status_code=status.HTTP_202_ACCEPTED)
-async def evaluate_rag_pipeline_endpoint(
-    payload: ResearchReportAuditRequest,
-    background_tasks: BackgroundTasks,
-    identity: IdentityContext = Depends(require_scope("evaluations:run")),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    return _queue_rag_pipeline_run(
-        db=db, background_tasks=background_tasks, identity=identity, payload=payload, dataset_prefix="rag"
-    )
-
-
-@router.post("/reliability", status_code=status.HTTP_202_ACCEPTED)
-async def evaluate_golden_reliability(
-    payload: ReliabilityEvaluationRequest,
-    background_tasks: BackgroundTasks,
-    identity: IdentityContext = Depends(require_scope("evaluations:run")),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    target_app = _resolve_target_app_id(db, identity, payload.application_id)
-    run = EvaluationRepository(db).create_run(
-        application_id=target_app,
-        dataset_version=f"reliability:{payload.dataset_name}",
-        model_version=REPORT_AUDIT_VERSION,
-        policy_version="none",
-        config={"dataset_name": payload.dataset_name, "split": payload.split},
-    )
-    background_tasks.add_task(
-        _execute_reliability_serialized,
-        run_id=run.id,
-        session_factory=get_session_factory(),
-        split=payload.split,
-        custom_cases=payload.custom_cases,
-    )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail={"error": "CONNECTED_RUN_RATE_LIMIT", "message": "Try another connected evaluation shortly."},
+                headers={"Retry-After": str(retry_after)},
+            )
+        if not _connected_slots.acquire(blocking=False):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"error": "CONNECTED_EVAL_BUSY", "message": "Connected evaluations are busy. Try again shortly."},
+                headers={"Retry-After": "5"},
+            )
+    try:
+        run = EvaluationRepository(db).create_run(
+            application_id=target_app,
+            dataset_version=f"overall:{payload.dataset_name}",
+            model_version=f"{OVERALL_EVAL_VERSION}:{payload.mode}",
+            policy_version=policy_version,
+            config={
+                "dataset_name": payload.dataset_name,
+                "mode": payload.mode,
+                "source_model": payload.source_model,
+                "sample_count": len(cases),
+                "dataset_hash": dataset_hash,
+            },
+        )
+        background_tasks.add_task(
+            _execute_connected_run if connected else _execute_overall_run_serialized,
+            run_id=run.id,
+            session_factory=get_session_factory(),
+            cases=cases,
+            dataset_hash=dataset_hash,
+            mode=payload.mode,
+            system_prompt=payload.system_prompt,
+            source_model=payload.source_model,
+            identity=target_identity,
+            policy_config=policy_cfg,
+            endpoint=payload.endpoint,
+        )
+    except Exception:
+        if connected:
+            _connected_slots.release()
+        raise
     return {
         "run_id": run.id,
         "application_id": run.application_id,

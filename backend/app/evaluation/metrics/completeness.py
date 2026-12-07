@@ -133,7 +133,7 @@ def evaluate_completeness(
                     (
                         r
                         for r in report.comparison_table
-                        if canonicalize_method_name(r.method) == method
+                        if (canonicalize_method_name(r.method) or "").casefold() == method.casefold()
                         or (not r.method and method.lower() in r.title.lower())
                     ),
                     None,
@@ -142,11 +142,11 @@ def evaluate_completeness(
                 raw_val = _extract_cell_for_dimension(row, dim)
                 paper = paper_map.get(row.paper_id) if (row and row.paper_id) else None
                 source_method = resolve_paper_method(paper)
-                method_mismatch = bool(row and source_method and source_method != method)
+                method_mismatch = bool(row and source_method and source_method.casefold() != method.casefold())
 
                 related_claims = [
                     c for c in report.claims
-                    if canonicalize_method_name(c.method) == method and c.supported is not False
+                    if (canonicalize_method_name(c.method) or "").casefold() == method.casefold() and c.supported is not False
                 ]
                 supporting_ids = list(
                     dict.fromkeys(

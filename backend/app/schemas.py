@@ -6,7 +6,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, StringConstraints, model_validator
 
 
 class DecisionAction(str, Enum):
@@ -107,18 +107,32 @@ class ScanInputResponse(BaseModel):
     latency_ms: float
 
 
+LiveSourceId = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_.-]{1,64}$")]
+LiveEvidenceText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16000)]
+
+
+class LiveReplyAssessment(BaseModel):
+    status: Literal["matched_evidence", "needs_review", "no_evidence", "withheld"]
+    evidence_sources: int
+    checked_statements: int = 0
+    matched_statements: int = 0
+    reason_codes: list[str] = Field(default_factory=list)
+
+
 class ScanOutputRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     text: str = Field(min_length=1, max_length=200000)
     policy_id: str | None = Field(default=None, max_length=128)
     expected_json_schema: dict[str, Any] | None = None
+    evidence: dict[LiveSourceId, LiveEvidenceText] = Field(default_factory=dict, max_length=16)
     allowed_context_entities: list[str] = Field(default_factory=list)
     destination: str = Field(default="end_user", max_length=128)
 
 
 class ScanOutputResponse(BaseModel):
     request_id: str
+    reply_quality: LiveReplyAssessment | None = None
     decision: DecisionAction
     findings: list[Finding] = Field(default_factory=list)
     sanitized_text: str | None = None
@@ -271,6 +285,7 @@ class ChatUsage(BaseModel):
 
 class GuardAIMetadata(BaseModel):
     request_id: str
+    reply_quality: LiveReplyAssessment | None = None
     decision: DecisionAction
     policy_version: str
     attack_score: float
@@ -391,12 +406,28 @@ class AnswerEvaluationRequest(BaseModel):
     application_id: str | None = Field(default=None, max_length=64)
 
 
+class ChatbotEndpointRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    url: str = Field(min_length=9, max_length=2048)
+    format: Literal["question_answer", "openai"] = "question_answer"
+    model: str | None = Field(default=None, min_length=1, max_length=128)
+    bearer_token: SecretStr | None = Field(default=None, min_length=1, max_length=4096)
+
+    @model_validator(mode="after")
+    def require_openai_model(self) -> ChatbotEndpointRequest:
+        if self.format == "openai" and not self.model:
+            raise ValueError("Enter a model name for the OpenAI-compatible endpoint.")
+        return self
+
+
 class OverallEvaluationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     dataset_name: str = Field(min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,63}$")
     jsonl_content: str = Field(min_length=2, max_length=524288)
-    mode: Literal["live_model", "captured"] = "live_model"
+    mode: Literal["live_model", "captured", "connected"] = "live_model"
+    endpoint: ChatbotEndpointRequest | None = None
     system_prompt: str | None = Field(default=None, max_length=4000)
     source_model: str | None = Field(default=None, max_length=128)
     application_id: str | None = Field(default=None, max_length=64)
@@ -409,6 +440,7 @@ class ResearchReportAuditRequest(BaseModel):
     dataset_name: str = Field(min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,63}$")
     report_json: dict[str, Any] | str
     langsmith_trace: dict[str, Any] | list[Any] | str | None = None
+    semantic_judge: bool = False
     expected_question: str | None = Field(default=None, max_length=4000)
     required_dimensions: list[str] | None = Field(default=None, max_length=16)
     reference_answer: str | None = Field(default=None, max_length=8000)

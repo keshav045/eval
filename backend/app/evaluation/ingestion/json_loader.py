@@ -1,10 +1,11 @@
-"""Bounded, injection-hardened ResearchLens investigation JSON loader and normalizer."""
+"""Bounded, injection-hardened RAG report JSON loader and normalizer."""
 
 from __future__ import annotations
 
 from datetime import datetime
 import hashlib
 import json
+import math
 import re
 from typing import Any
 
@@ -84,10 +85,12 @@ def _parse_float(val: Any) -> float | None:
     if isinstance(val, bool) or val is None:
         return None
     if isinstance(val, (int, float)):
-        return float(val)
+        parsed = float(val)
+        return parsed if math.isfinite(parsed) else None
     if isinstance(val, str):
         try:
-            return float(val.strip().rstrip("%"))
+            parsed = float(val.strip().rstrip("%"))
+            return parsed if math.isfinite(parsed) else None
         except ValueError:
             return None
     return None
@@ -98,33 +101,33 @@ def load_and_normalize_report(
     *,
     max_bytes: int = MAX_REPORT_BYTES,
 ) -> tuple[NormalizedResearchReport, str]:
-    """Parse, validate, sanitize, and normalize a ResearchLens export JSON payload."""
+    """Parse, validate, sanitize, and normalize a RAG report JSON payload."""
     if isinstance(payload, str):
         if len(payload.encode("utf-8", errors="ignore")) > max_bytes:
-            raise ValueError(f"ResearchLens report exceeds maximum size of {max_bytes} bytes.")
+            raise ValueError(f"RAG report exceeds maximum size of {max_bytes} bytes.")
         cleaned = payload.lstrip("\ufeff").strip()
         if not cleaned:
-            raise ValueError("ResearchLens report JSON payload cannot be empty.")
+            raise ValueError("RAG report JSON payload cannot be empty.")
         try:
             raw_obj = json.loads(cleaned)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"Invalid ResearchLens JSON ({exc.msg}).") from exc
+        except (ValueError, RecursionError) as exc:
+            raise ValueError("Invalid RAG JSON.") from exc
     else:
         raw_obj = payload
         try:
-            encoded_size = len(json.dumps(raw_obj, ensure_ascii=False).encode("utf-8"))
-        except (TypeError, ValueError) as exc:
-            raise ValueError("ResearchLens report contains non-JSON-serializable values.") from exc
+            encoded_size = len(json.dumps(raw_obj, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise ValueError("RAG report contains non-JSON-serializable values.") from exc
         if encoded_size > max_bytes:
-            raise ValueError(f"ResearchLens report exceeds maximum size of {max_bytes} bytes.")
+            raise ValueError(f"RAG report exceeds maximum size of {max_bytes} bytes.")
 
     if not isinstance(raw_obj, dict):
-        raise ValueError("ResearchLens report must be a JSON object.")
+        raise ValueError("RAG report must be a JSON object.")
 
     schema_ver = str(raw_obj.get("schema_version") or raw_obj.get("version") or "1.0").strip()
     major = schema_ver.split(".", 1)[0].lstrip("v")
     if major and major not in SUPPORTED_SCHEMA_MAJORS:
-        raise ValueError(f"Incompatible ResearchLens schema_version '{schema_ver}'; supported major versions: 1.x.")
+        raise ValueError(f"Incompatible RAG schema_version '{schema_ver}'; supported major versions: 1.x.")
 
     question = str(
         raw_obj.get("original_question")
@@ -135,6 +138,14 @@ def load_and_normalize_report(
     ).strip()
     if not question:
         raise ValueError("Field 'question' (or 'original_question') is required and must be a non-empty string.")
+
+    target_methods = raw_obj.get("target_methods")
+    if target_methods is not None and (
+        not isinstance(target_methods, list)
+        or len(target_methods) > 32
+        or any(not isinstance(method, str) or not 1 <= len(method.strip()) <= 128 for method in target_methods)
+    ):
+        raise ValueError("Field 'target_methods' must be an array of up to 32 non-empty method names.")
 
     raw_papers = raw_obj.get("papers") if isinstance(raw_obj.get("papers"), list) else raw_obj.get("retrieved_papers")
     if not isinstance(raw_papers, list):
@@ -178,6 +189,7 @@ def load_and_normalize_report(
 
     report_text = str(
         raw_obj.get("report_text")
+        or raw_obj.get("answer")
         or raw_obj.get("report")
         or raw_obj.get("summary")
         or raw_obj.get("findings")
@@ -205,7 +217,7 @@ def load_and_normalize_report(
     for idx, p in enumerate(raw_papers):
         if not isinstance(p, dict):
             raise ValueError(f"Field 'papers[{idx}]' must be a JSON object.")
-        pid = str(p.get("paper_id") or p.get("id") or f"paper_{idx}").strip()
+        pid = str(p.get("paper_id") or p.get("source_id") or p.get("id") or f"paper_{idx}").strip()
         canonical_id = str(
             p.get("canonical_id") or p.get("arxiv_id") or p.get("doi") or p.get("pmid") or ""
         ).strip() or None
@@ -243,7 +255,7 @@ def load_and_normalize_report(
             norm_evidence.append(
                 NormalizedEvidence(
                     evidence_id=str(eid),
-                    paper_id=val.get("paper_id") if isinstance(val, dict) else None,
+                    paper_id=(val.get("paper_id") or val.get("source_id")) if isinstance(val, dict) else None,
                     method=val.get("method") if isinstance(val, dict) else None,
                     text=txt,
                     section=val.get("section") if isinstance(val, dict) else None,
@@ -254,6 +266,7 @@ def load_and_normalize_report(
         for idx, item in enumerate(raw_evidence):
             if not isinstance(item, dict):
                 txt = str(item or "").strip()
+                _scan_untrusted(f"evidence_passages[{idx}]", txt)
                 norm_evidence.append(NormalizedEvidence(evidence_id=f"ev_{idx}", text=txt))
                 continue
             eid = str(item.get("evidence_id") or item.get("id") or f"ev_{idx}").strip()
@@ -263,7 +276,7 @@ def load_and_normalize_report(
             norm_evidence.append(
                 NormalizedEvidence(
                     evidence_id=eid,
-                    paper_id=item.get("paper_id"),
+                    paper_id=item.get("paper_id") or item.get("source_id"),
                     method=item.get("method"),
                     text=txt,
                     section=item.get("section"),
@@ -400,6 +413,7 @@ def load_and_normalize_report(
             status=str(raw_obj.get("status") or "unknown").strip(),
             schema_version=schema_ver or "1.0",
             question=question,
+            target_methods=_extract_str_list(target_methods) if target_methods is not None else None,
             report_text=report_text,
             overall_model_score=_parse_float(raw_obj.get("overall_model_score")),
             research_confidence=raw_obj.get("research_confidence")

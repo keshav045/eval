@@ -1,4 +1,4 @@
-"""Nexus AI voice-agent integration demo: STT -> input scan -> tool auth/approval -> result scan -> output validation -> TTS."""
+"""Voice-agent integration demo: STT -> input scan -> tool auth/approval -> result scan -> output validation -> TTS."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ def run_nexus_voice_flow(
     stt_transcript: str,
     auto_approve: bool = True,
 ) -> dict[str, Any]:
-    """Demonstrate Nexus AI STT-to-TTS guarded tool workflow without live third-party accounts."""
+    """Demonstrate an STT-to-TTS guarded tool workflow without live third-party accounts."""
     # 1. Scan STT transcript
     scan_response = caller_client.post(
         "/v1/scan/input",
@@ -49,7 +49,7 @@ def run_nexus_voice_flow(
         # 3. Human approves exact scoped action
         approval_response = admin_client.post(
             f"/v1/approvals/{pending['approval_id']}/decision",
-            json={"decision": "APPROVE", "reason": "Nexus voice confirmation"},
+            json={"decision": "APPROVE", "reason": "Voice confirmation"},
         )
         if approval_response.status_code != 200:
             return {"stage": "approval", "status_code": approval_response.status_code, "detail": approval_response.json()}

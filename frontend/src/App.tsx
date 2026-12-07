@@ -36,7 +36,7 @@ const NAV_ITEMS: Array<{ id: TabId; label: string }> = [
 ];
 
 export default function App() {
-  const [tab, setTab] = useState<TabId>("overview");
+  const [tab, setTab] = useState<TabId>("evaluations");
   const [apiKey, setApiKey] = useState<string>(() => window.localStorage.getItem(STORAGE_TOKEN_KEY) || "");
   const [authMe, setAuthMe] = useState<AuthMeResponse | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(() => Boolean(window.localStorage.getItem(STORAGE_TOKEN_KEY)));
@@ -69,6 +69,7 @@ export default function App() {
       setAuthError("");
       setAuthChecking(true);
       setApiKey(token);
+      setTab("evaluations");
       if (defaultAppId) {
         persistSelectedApp(defaultAppId);
       }

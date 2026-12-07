@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+import json
 from typing import Any
 
 from backend.app.evaluation.diagnostics.performance_analyzer import analyze_pipeline_performance
@@ -43,9 +45,11 @@ def analyze_trace_and_pipeline(
 
     findings: list[dict[str, Any]] = list(retry_info["findings"])
 
-    # Aggregate Semantic Scholar / provider rate limits from trace spans or counters
+    # Aggregate Retrieval provider rate limits from trace spans or counters
     span_reqs = 0
     span_429s = 0
+    requests_observed = rate_limits_observed = False
+    verification_inputs: Counter[tuple[str, str]] = Counter()
 
     for sp in (trace.spans if trace else []):
         # 1. Query planner fallback & invalid standalone objective decomposition (Problem 11)
@@ -87,13 +91,17 @@ def analyze_trace_and_pipeline(
         # 2. Provider rate limit aggregation
         req_val = sp.metadata.get("requests_total")
         rl_val = sp.metadata.get("rate_limited_429")
-        if isinstance(req_val, (int, float)):
-            span_reqs += int(req_val)
-        if isinstance(rl_val, (int, float)):
-            span_429s += int(rl_val)
+        if type(req_val) is int and req_val >= 0:
+            span_reqs += req_val
+            requests_observed = True
+        if type(rl_val) is int and rl_val >= 0:
+            span_429s += rl_val
+            rate_limits_observed = True
 
         # 3. Missing anchors / low coverage / high rejection in verification spans
         if sp.stage == "verification":
+            if sp.inputs:
+                verification_inputs[(sp.name, json.dumps(sp.inputs, sort_keys=True))] += 1
             cov = sp.outputs.get("evidence_coverage")
             if isinstance(cov, (int, float)) and cov < 0.5:
                 findings.append(
@@ -144,11 +152,18 @@ def analyze_trace_and_pipeline(
                 }
             )
 
-    total_reqs = span_reqs if span_reqs > 0 else int(report.counters.get("semantic_scholar_requests") or 0)
-    total_429s = span_429s if span_429s > 0 else int(report.counters.get("semantic_scholar_rate_limited") or 0)
-    rate_limit_ratio = round(total_429s / total_reqs, 4) if total_reqs > 0 else None
+    repeat_count = sum(count - 1 for count in verification_inputs.values())
+    if repeat_count:
+        findings.append({"id": "trace:repeated_verification", "category": "trace_diagnostics", "stage": "verification",
+                         "defect_kind": "quality_warning", "severity": "medium", "json_path": "trace.spans", "confidence": 1.0,
+                         "message": f"Trace contains {repeat_count} repeated verification call(s) with identical inputs."})
+    total_reqs = span_reqs if requests_observed else report.counters.get("retrieval_requests", report.counters.get("semantic_scholar_requests"))
+    total_429s = span_429s if rate_limits_observed else report.counters.get("rate_limited_requests", report.counters.get("semantic_scholar_rate_limited"))
+    total_reqs = total_reqs if type(total_reqs) is int and total_reqs >= 0 else None
+    total_429s = total_429s if type(total_429s) is int and total_429s >= 0 else None
+    rate_limit_ratio = round(total_429s / total_reqs, 4) if total_reqs and total_429s is not None and 0 <= total_429s <= total_reqs else None
 
-    if total_reqs > 0 and total_429s > 0 and (rate_limit_ratio or 0.0) >= 0.25:
+    if rate_limit_ratio is not None and rate_limit_ratio >= 0.25:
         findings.append(
             {
                 "id": "trace:provider_rate_limit_bottleneck",
@@ -160,7 +175,7 @@ def analyze_trace_and_pipeline(
                 "json_path": "trace.retrieval",
                 "confidence": 0.98,
                 "message": (
-                    f"Severe Semantic Scholar rate-limit degradation: {total_429s}/{total_reqs} requests "
+                    f"Severe retrieval provider rate limiting: {total_429s}/{total_reqs} requests "
                     f"({round((rate_limit_ratio or 0.0) * 100, 1)}%) returned HTTP 429."
                 ),
             }
@@ -169,8 +184,8 @@ def analyze_trace_and_pipeline(
     return {
         "trace_present": trace is not None,
         "trace_id": trace.trace_id if trace else None,
-        "rate_limited_requests": total_429s if total_reqs > 0 else None,
-        "total_retrieval_requests": total_reqs if total_reqs > 0 else None,
+        "rate_limited_requests": total_429s,
+        "total_retrieval_requests": total_reqs,
         "rate_limit_ratio": rate_limit_ratio,
         "retries": retry_info,
         "performance": perf_info,

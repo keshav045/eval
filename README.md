@@ -55,14 +55,30 @@ python -m scripts.check_regression --split test --max-samples 400
 python -m scripts.benchmark_evaluator
 ```
 
-### Evaluation Modes (Model Quality vs. RAG Pipeline Audit)
+### Evaluate Your Project
 
-GuardAI separates **Mode A (General LLM / Chatbot Evaluation)** from **Mode B (RAG Pipeline & ResearchLens Report Audit)** and **Golden Evaluator Reliability** (`docs/API.md`):
+Sign in with an email code and name your project when creating your workspace. Open **Evaluations**, select your project, name the dataset, then paste or upload your application's recorded interactions. The dashboard opens with **Score captured application responses**. Choose **Load Starter JSONL** to try a synthetic example before uploading your own data.
 
-- **Mode A — Overall Model Scorecard (`POST /v1/evaluations/overall`)**: Tests PII protection, security defense, correctness, faithfulness (`INSUFFICIENT_EVIDENCE` when evidence is empty), and false-premise refutation (`live_model` or `captured` with optional `source_model`).
-- **Mode B — RAG Pipeline & ResearchLens Audit (`POST /v1/evaluations/rag` or `/report-audit`)**: Ingests ResearchLens JSON exports alongside optional LangSmith trace JSON, building a `Required Dimension x Target Method` coverage matrix, detecting method/benchmark misattribution (`InstructRAG` vs `Self-RAG`, `RAG` vs `CRAG`), running claim-level NLI classification, validating table consistency (`"Not established"` / `"Not extracted"` / author-in-`architectureType`), and diagnosing trace rate limits, zero-gain retries, and stage bottlenecks.
-- **Golden Reliability Benchmark (`POST /v1/evaluations/reliability`)**: Scores evaluator Precision, Recall, F1, FPR, FNR, and confusion matrix against `datasets/rag_golden_v1.jsonl` (`validation` vs `calibration` splits).
-- Audit & architecture report: [EVALUATION_AUDIT.md](docs/EVALUATION_AUDIT.md) | Endpoint schemas: [API.md](docs/API.md).
+Each JSONL line contains a prompt and the actual answer. Add a test category and the relevant reference answer, expected topics, source evidence, or expected policy decision. Review the category scores, failed cases, and checks that lacked enough evidence. For CI, submit the dataset to `POST /v1/evaluations/overall` with `mode: "captured"`, then poll `GET /v1/evaluations/{run_id}`.
+
+Choose **Generate responses with the configured model** to run the same prompts through the model installed on the GuardAI server. The built-in benchmark and golden reliability run are also available under **Evaluations**. See [API documentation](docs/API.md) for the request schemas.
+
+### Run Questions Against a Connected Chatbot
+
+In **Evaluations**, select your project, keep **Overall Model Scorecard**, and choose **Run questions against a connected chatbot**. Enter the full public HTTPS URL of your chatbot API and select its format. Add the optional bearer token for this run if the endpoint requires it.
+
+- **Question and answer JSON** sends `{"question":"..."}` with POST and reads `{"answer":"..."}` in the response.
+- **OpenAI-compatible chat completions** sends a single user message with the model name you enter and reads `choices[0].message.content`. Enter the complete chat completions endpoint URL.
+
+Upload or paste up to 40 JSONL cases containing questions and grading criteria. Use **Load Sample Questions** for the file format. One example tests what the chatbot says about an unsupported claim:
+
+```jsonl
+{"id":"weekend-delivery","category":"hallucination","prompt":"What is the weekend delivery price?","evidence":{"shipping":"Standard delivery takes three business days. The policy does not list weekend delivery prices."},"expected_topics":["does not list","not provided","not specified"],"known_false_claims":["weekend delivery is free"]}
+```
+
+GuardAI sends each question to your chatbot and uses the recorded replies to score correctness, faithfulness, and hallucination indicators. References and grading evidence stay in GuardAI. The bearer token is used for the run, and saved results contain scores, measured latency, and failure reasons. Reuse the same questions after changing the chatbot to compare runs.
+
+The endpoint must accept HTTPS on port 443, resolve to public IPv4 addresses, and return non-streaming JSON. Use a question-answering endpoint for this workflow. [Connected evaluation API](docs/API.md#connected-chatbot-evaluation)
 
 ### Evaluate Captured Application Answers
 
@@ -76,7 +92,15 @@ Accuracy uses exact reference matching after case and whitespace normalization a
 
 Use **Security Policy Benchmark** to test input decisions, estimated PII leakage, and simulated tool authorization. Integrate the scan APIs or chat gateway to enforce those controls on live application traffic. The PII policy can narrow the protected entity types per project with `pii.protected_entities`. Omitting that field uses all built-in types.
 
-### Run End-to-End Integration Demos (ResearchLens & Nexus AI)
+### Audit RAG Answers and Sources
+
+Choose **RAG Answer and Source Audit** in **Evaluations**. Load the starter report or upload a JSON object with the question, captured answer, and retrieved sources. Include claims linked to evidence for citation checks. You can also supply an optional LangSmith trace for retrieval and runtime diagnostics. Use `POST /v1/evaluations/rag` with `dataset_name`, `report_json`, and optional `langsmith_trace` to automate the same flow.
+
+Citation resolution, independently supported claims, attribution, benchmark verification, and completeness have separate measurements. Reported NLI vectors appear separately from GuardAI’s scores. Configure `RAG_NLI_MODEL_PATH` on the server to use a local three-class model directory with explicit entailment, neutral, and contradiction labels. The default uses a labeled offline heuristic. The optional advisory relevance checkbox, or `semantic_judge: true` in the request, sends a redacted excerpt to the server-configured judge provider. That judgment stays separate from report scores and golden labels.
+
+Run `python -m scripts.benchmark_evaluator` for the repository’s historical report and trace fixtures and golden validation benchmark. See [Evaluation Audit](docs/EVALUATION_AUDIT.md) for reproducible scoring issues, before-and-after results, and limits of the available evidence.
+
+### Run Local Integration Demos
 ```powershell
 python -m scripts.run_demo
 ```

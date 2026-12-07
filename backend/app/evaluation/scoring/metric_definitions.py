@@ -5,13 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 
-RAG_EVALUATOR_VERSION = "rag-eval-v2"
+RAG_EVALUATOR_VERSION = "rag-eval-v2.1"
 
 
 METRIC_SPECS: dict[str, dict[str, Any]] = {
     "correctness": {
         "definition": "Factual accuracy across claims, attribution, verified benchmarks, and optional reference answers.",
-        "formula": "mean(claim_support, attribution_accuracy, benchmark_validity) or (0.65*topics + 0.35*recall_blend)",
+        "formula": "mean of measured claim support, attribution, benchmark validity, and reference/topic agreement",
         "threshold_pct": 75.0,
     },
     "faithfulness": {
@@ -55,7 +55,7 @@ METRIC_SPECS: dict[str, dict[str, Any]] = {
         "threshold_pct": 95.0,
     },
     "claim_support_rate": {
-        "definition": "Fraction of extracted claims marked supported without contradicting their own NLI score.",
+        "definition": "Fraction of claims independently supported by their resolved and correctly attributed evidence.",
         "formula": "supported_claims / total_claims",
         "threshold_pct": 90.0,
     },

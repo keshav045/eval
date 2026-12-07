@@ -34,7 +34,10 @@ def _extract_benchmark_fields(text: str) -> dict[str, Any]:
     model_match = _MODEL_PATTERNS.search(text)
     # Capture meaningful benchmark numbers (skip years like 2020-2026 unless followed by %)
     values: list[str] = []
-    for m in _QUANT_VALUE_RE.finditer(text):
+    numerical_text = _MODEL_PATTERNS.sub(" ", text)
+    for _, pattern in _DATASET_PATTERNS:
+        numerical_text = pattern.sub(" ", numerical_text)
+    for m in _QUANT_VALUE_RE.finditer(numerical_text):
         num_str, unit = m.group(1), m.group(2) or ""
         try:
             num_val = float(num_str)
@@ -70,7 +73,7 @@ def evaluate_benchmark_attribution(report: NormalizedResearchReport) -> dict[str
     candidates: list[dict[str, Any]] = []
     for idx, claim in enumerate(report.claims):
         fields = _extract_benchmark_fields(claim.text)
-        if fields["values"]:
+        if fields["values"] and (fields["dataset"] or fields["metric"]):
             candidates.append(
                 {
                     "location": f"claims[{idx}]",
@@ -121,9 +124,13 @@ def evaluate_benchmark_attribution(report: NormalizedResearchReport) -> dict[str
                 )
 
     valid_count = 0
-    for cand in candidates:
+    values = [
+        ({**candidate, "location": candidate["location"] if index == 0 else f"{candidate['location']}.value[{index}]"}, value)
+        for candidate in candidates
+        for index, value in enumerate(dict.fromkeys(candidate["fields"]["values"]))
+    ]
+    for cand, reported_val in values:
         fields = cand["fields"]
-        reported_val = fields["values"][0]
         method = cand["method"]
         if not method:
             inferred = infer_method_mentions(cand["text"])
@@ -134,8 +141,19 @@ def evaluate_benchmark_attribution(report: NormalizedResearchReport) -> dict[str
 
         # Also locate which evidence passage actually contains this reported numeric value!
         num_core = reported_val.split()[0].rstrip("%")
-        matching_evs = [e for e in report.evidence_passages if num_core and num_core in e.text]
-        matching_papers_by_num = [p for p in report.papers if num_core and num_core in f"{p.abstract} {p.text}"]
+        unit = r"\s*%" if reported_val.endswith("%") else r"(?!\s*%)"
+        number = re.compile(rf"(?<![\w.]){re.escape(num_core)}(?!\w|\.\d){unit}")
+        dataset = next((pattern for name, pattern in _DATASET_PATTERNS if name == fields["dataset"]), None)
+
+        def supports(text: str) -> bool:
+            return bool(number.search(text) and (dataset is None or dataset.search(text)))
+
+        matching_evs = [e for e in report.evidence_passages if supports(e.text)]
+        matching_papers_by_num = [p for p in report.papers if supports(f"{p.abstract} {p.text}")]
+        if cand.get("evidence_id"):
+            linked = ev in matching_evs and (paper is None or ev.paper_id == paper.paper_id)
+        else:
+            linked = paper is not None and (paper in matching_papers_by_num or any(e.paper_id == paper.paper_id for e in matching_evs))
 
         verdict = "VALID"
         explanation = "Quantitative result aligns with cited source paper and method."
@@ -165,7 +183,7 @@ def evaluate_benchmark_attribution(report: NormalizedResearchReport) -> dict[str
                 }
             )
         # Check 2: Number appears ONLY in another method's evidence passage / paper (e.g., 11.8% in ev_rag_nq while table row cites CRAG paper!)
-        elif method and (matching_evs or matching_papers_by_num):
+        elif method and not linked and (matching_evs or matching_papers_by_num):
             matched_ev_methods = {
                 canonicalize_method_name(e.method) or resolve_paper_method(paper_map.get(e.paper_id))
                 for e in matching_evs
@@ -193,10 +211,9 @@ def evaluate_benchmark_attribution(report: NormalizedResearchReport) -> dict[str
                         "message": explanation,
                     }
                 )
-        # Check 3: Cited passage lacks the stated numeric figure entirely
-        elif ev is not None and num_core not in ev.text:
+        if verdict == "VALID" and not linked:
             verdict = "UNSUPPORTED_NUMERICAL_CLAIM"
-            explanation = f"Cited evidence '{ev.evidence_id}' does not contain numeric value '{reported_val}'."
+            explanation = f"The linked source does not establish '{reported_val}' for the stated benchmark."
             findings.append(
                 {
                     "id": f"benchmark:unverified_number:{cand['location']}",
@@ -208,7 +225,7 @@ def evaluate_benchmark_attribution(report: NormalizedResearchReport) -> dict[str
                     "message": explanation,
                 }
             )
-        else:
+        elif verdict == "VALID":
             valid_count += 1
             if not fields["baseline_present"] or not fields["conditions_present"]:
                 findings.append(
@@ -241,8 +258,8 @@ def evaluate_benchmark_attribution(report: NormalizedResearchReport) -> dict[str
             }
         )
 
-    evaluated = len(candidates)
-    score = round(valid_count / evaluated, 4) if evaluated > 0 else 1.0
+    evaluated = len(values)
+    score = round(valid_count / evaluated, 4) if evaluated else None
     return {
         "score": score,
         "verified_benchmarks": valid_count,

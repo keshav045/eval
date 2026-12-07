@@ -77,8 +77,8 @@ def evaluate_consistency_and_hygiene(
                 )
 
     counters = report.counters
-    req_cnt = counters.get("semantic_scholar_requests")
-    rl_cnt = counters.get("semantic_scholar_rate_limited")
+    req_cnt = counters.get("retrieval_requests", counters.get("semantic_scholar_requests"))
+    rl_cnt = counters.get("rate_limited_requests", counters.get("semantic_scholar_rate_limited"))
     if isinstance(req_cnt, (int, float)) and isinstance(rl_cnt, (int, float)):
         ok = 0 <= rl_cnt <= req_cnt
         _record_check(ok)
@@ -91,7 +91,7 @@ def evaluate_consistency_and_hygiene(
                     "severity": "medium",
                     "json_path": "counters",
                     "confidence": 0.95,
-                    "message": f"semantic_scholar_rate_limited ({rl_cnt}) exceeds semantic_scholar_requests ({req_cnt}).",
+                    "message": f"Rate-limited requests ({rl_cnt}) exceed retrieval requests ({req_cnt}).",
                 }
             )
 

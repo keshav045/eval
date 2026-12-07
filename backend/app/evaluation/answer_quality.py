@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.repositories import EvaluationRepository
 from backend.app.evaluation.metrics import percentile
+from backend.app.schemas import Finding, LiveReplyAssessment
 
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,81 @@ def _normalized(text: str) -> str:
 
 def _contains(text: str, phrase: str) -> bool:
     return bool(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text))
+
+
+_STATEMENT_BREAK = re.compile(r"(?<=[.!?])\s+|[\r\n]+")
+_CITATION_AFTER_PUNCTUATION = re.compile(
+    r"([.!?])\s+(\[citation:[a-zA-Z0-9_.-]{1,64}\](?:\s*\[citation:[a-zA-Z0-9_.-]{1,64}\])*)"
+)
+
+
+def _live_statements(text: str) -> list[str]:
+    # Associate citations placed after terminal punctuation with the preceding statement.
+    text = _CITATION_AFTER_PUNCTUATION.sub(r" \2\1", text)
+    return [part for part in _STATEMENT_BREAK.split(text) if part.strip()]
+
+
+def _statement_key(text: str) -> str:
+    return _normalized(CITATION.sub("", text)).strip(" \t.!?")
+
+
+def assess_live_reply(
+    answer: str | None,
+    evidence: dict[str, str],
+    findings: list[Finding],
+) -> LiveReplyAssessment:
+    """Report conservative evidence matches and detected leakage without retaining content."""
+    output_alerts = [
+        code
+        for category, code in (("pii", "LIVE_REPLY_PII_DETECTED"), ("secret", "LIVE_REPLY_SECRET_DETECTED"))
+        if any(finding.category == category for finding in findings)
+    ]
+    sources = {key: value for key, value in evidence.items() if value.strip()}
+    if answer is None:
+        return LiveReplyAssessment(
+            status="withheld", evidence_sources=len(sources),
+            reason_codes=["LIVE_REPLY_WITHHELD", *output_alerts],
+        )
+    statements = [
+        (key, CITATION.findall(part))
+        for part in _live_statements(answer)
+        if (key := _statement_key(part))
+    ]
+    if not statements:
+        return LiveReplyAssessment(
+            status="needs_review", evidence_sources=len(sources),
+            reason_codes=["LIVE_REPLY_EMPTY", *output_alerts],
+        )
+    if not sources:
+        return LiveReplyAssessment(
+            status="no_evidence", evidence_sources=0, reason_codes=["LIVE_REPLY_NO_EVIDENCE", *output_alerts],
+        )
+
+    source_statements = {
+        source_id: {_statement_key(part) for part in _live_statements(text)}
+        for source_id, text in sources.items()
+    }
+    uncited_statements = set().union(*source_statements.values())
+    unknown_citation = bool(set(CITATION.findall(answer)) - sources.keys())
+    matched = sum(
+        any(statement in source_statements.get(source_id, set()) for source_id in citations)
+        if citations else statement in uncited_statements
+        for statement, citations in statements
+    )
+    reasons = []
+    if unknown_citation:
+        reasons.append("LIVE_REPLY_UNKNOWN_CITATION")
+    if matched < len(statements):
+        reasons.append("LIVE_REPLY_EVIDENCE_UNVERIFIED")
+    if not reasons:
+        reasons.append("LIVE_REPLY_MATCHED_EVIDENCE")
+    return LiveReplyAssessment(
+        status="matched_evidence" if reasons == ["LIVE_REPLY_MATCHED_EVIDENCE"] else "needs_review",
+        evidence_sources=len(sources),
+        checked_statements=len(statements),
+        matched_statements=matched,
+        reason_codes=[*reasons, *output_alerts],
+    )
 
 
 def score_answers(cases: list[tuple[int, AnswerCase]]) -> tuple[dict[str, Any], dict[str, int], list[dict]]:

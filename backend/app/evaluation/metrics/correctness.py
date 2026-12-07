@@ -95,28 +95,24 @@ def evaluate_report_correctness(
     *,
     report_question: str,
     table_text: str,
-    claims_supported_ratio: float,
+    claims_supported_ratio: float | None,
     attribution_accuracy: float | None,
     benchmark_accuracy: float | None,
     reference_answer: str | None = None,
     expected_topics: list[str] | None = None,
 ) -> dict[str, Any]:
     """Compute Mode B factual correctness from attribution, numeric validity, claim support, and optional gold ref."""
+    signals = [s for s in (claims_supported_ratio, attribution_accuracy, benchmark_accuracy) if s is not None]
     if reference_answer or expected_topics:
         ref_score, reasons = score_factual_correctness(
             answer_text=table_text,
             reference_answer=reference_answer,
             expected_topics=expected_topics,
         )
-        return {"score": ref_score, "reasons": reasons, "method": "reference_and_topics"}
-
-    signals = [claims_supported_ratio]
-    if attribution_accuracy is not None:
-        signals.append(attribution_accuracy)
-    if benchmark_accuracy is not None:
-        signals.append(benchmark_accuracy)
+        signals.append(ref_score)
+        return {"score": round(sum(signals) / len(signals), 4), "reasons": reasons, "method": "reference_and_available_evidence"}
     return {
-        "score": round(sum(signals) / len(signals), 4),
+        "score": round(sum(signals) / len(signals), 4) if signals else None,
         "reasons": [],
         "method": "verified_claims_attribution_and_benchmarks",
     }

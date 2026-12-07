@@ -12,6 +12,7 @@ from backend.app.api.policies import _resolve_target_app_id
 from backend.app.config import Settings, get_settings
 from backend.app.database.session import get_db
 from backend.app.dependencies import resolve_policy_config
+from backend.app.evaluation.answer_quality import assess_live_reply
 from backend.app.observability.audit import record_audit_event
 from backend.app.pipelines.input_pipeline import InputPipeline
 from backend.app.pipelines.output_pipeline import OutputPipeline
@@ -130,6 +131,11 @@ async def scan_output(
         expected_json_schema=payload.expected_json_schema,
         destination=payload.destination,
     )
+    withheld = result.decision.detector_failed or result.decision.action in {DecisionAction.BLOCK, DecisionAction.REVIEW}
+    reply_quality = assess_live_reply(
+        None if withheld else result.sanitized_text, payload.evidence, result.findings,
+    )
+    reason_codes = [*result.decision.reasons, *reply_quality.reason_codes]
     total_ms = (time.perf_counter() - t0) * 1000
 
     ctx = SecurityContext(
@@ -147,7 +153,7 @@ async def scan_output(
         policy_version=result.decision.policy_version,
         model_version=None,
         attack_score=result.decision.attack_score,
-        reason_codes=result.decision.reasons,
+        reason_codes=reason_codes,
         findings=result.findings,
         scanner_latency_ms=result.scanner_latency_ms,
         provider_latency_ms=0.0,
@@ -162,11 +168,12 @@ async def scan_output(
 
     return ScanOutputResponse(
         request_id=req_id,
+        reply_quality=reply_quality,
         decision=result.decision.action,
         findings=result.findings,
         sanitized_text=result.sanitized_text,
         schema_valid=result.schema_valid,
-        reason_codes=result.decision.reasons,
+        reason_codes=reason_codes,
         policy_version=result.decision.policy_version,
         latency_ms=round(total_ms, 2),
     )

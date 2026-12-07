@@ -66,7 +66,7 @@ def canonicalize_method_name(raw: str | None) -> str | None:
     if low == "rag":
         return "RAG"
     for canonical, aliases in CANONICAL_METHOD_ALIASES.items():
-        if low == canonical.lower() or any(alias in low for alias in aliases):
+        if low == canonical.lower() or any(re.search(rf"(?<![\w-]){re.escape(alias)}(?![\w-])", low) for alias in aliases):
             return canonical
     return raw.strip()
 

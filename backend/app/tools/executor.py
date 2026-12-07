@@ -73,7 +73,7 @@ class SimulatedSandboxState:
                     "tenant_id": "tenant-alpha",
                     "owner_id": "user-nexus-1",
                     "date": "2026-12-06",
-                    "title": "Nexus Voice Latency Benchmark",
+                    "title": "Sample Voice Latency Benchmark",
                 },
                 {
                     "event_id": "cal-3",
@@ -85,8 +85,8 @@ class SimulatedSandboxState:
             ],
             sql_views={
                 "v_public_projects": [
-                    {"tenant_id": "tenant-alpha", "project": "ResearchLens", "status": "active"},
-                    {"tenant_id": "tenant-alpha", "project": "Nexus AI", "status": "active"},
+                    {"tenant_id": "tenant-alpha", "project": "Sample Document Q&A", "status": "active"},
+                    {"tenant_id": "tenant-alpha", "project": "Sample Tool Assistant", "status": "active"},
                     {"tenant_id": "tenant-beta", "project": "BetaPortal", "status": "active"},
                 ],
                 "v_department_summary": [

@@ -127,7 +127,7 @@ def test_citation_integrity_separates_resolution_support_attribution_and_coverag
     cit = evaluate_citation_integrity(report)
     # References resolve cleanly (100% paper/evidence resolution), yet attribution_accuracy drops below 1.0
     assert cit["citation_resolution_rate"] == 1.0
-    assert cit["claim_support_rate"] == 1.0
+    assert cit["claim_support_rate"] == 0.5
     assert cit["attribution_accuracy"] == 0.5  # 2/4 claims have mismatched methods (cite-2 InstructRAG->Self-RAG, cite-3 RAG->CRAG)
     assert cit["evidence_coverage"] == 0.349
     assert cit["collision_count"] == 1

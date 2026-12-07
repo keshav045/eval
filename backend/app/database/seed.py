@@ -109,13 +109,17 @@ def seed_development_data(db: Session) -> None:
             db.add(t)
 
     apps = [
-        Application(id="app-researchlens", tenant_id="tenant-alpha", name="ResearchLens", status="active"),
-        Application(id="app-nexus", tenant_id="tenant-alpha", name="Nexus AI", status="active"),
+        Application(id="app-researchlens", tenant_id="tenant-alpha", name="Sample Document Q&A", status="active"),
+        Application(id="app-nexus", tenant_id="tenant-alpha", name="Sample Tool Assistant", status="active"),
         Application(id="app-beta-rag", tenant_id="tenant-beta", name="Enterprise Beta RAG", status="active"),
     ]
-    for a in apps:
-        if db.get(Application, a.id) is None:
-            db.add(a)
+    legacy_names = {"app-researchlens": "ResearchLens", "app-nexus": "Nexus AI"}
+    for app in apps:
+        existing = db.get(Application, app.id)
+        if existing is None:
+            db.add(app)
+        elif existing.tenant_id == app.tenant_id and existing.name == legacy_names.get(app.id):
+            existing.name = app.name
 
     db.flush()
 

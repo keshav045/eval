@@ -47,7 +47,7 @@ def test_retrieval_relevance_flags_deseq2_and_computes_gold_precision_recall():
     report, _ = load_and_normalize_report(raw_report)
     rel = evaluate_retrieval_relevance(report)
     assert any(f["json_path"] == "papers[4]" and "deseq2" in f["message"].lower() for f in rel["findings"])
-    assert rel["context_precision"] is not None
+    assert rel["context_precision"] == 3 / len(report.papers)
     assert rel["context_recall"] == 0.75  # 3/4 gold paper IDs retrieved
 
 

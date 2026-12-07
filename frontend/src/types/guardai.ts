@@ -178,7 +178,7 @@ export interface MetricProvenanceEntry {
 }
 
 export interface OverallEvaluationSummary {
-  mode: "live_model" | "captured";
+  mode: "live_model" | "captured" | "connected";
   mode_scope?: string;
   grader_version?: string;
   model_evaluated: string;
@@ -199,7 +199,7 @@ export interface OverallEvaluationSummary {
 }
 
 export interface ResearchReportDimensionScore {
-  score_pct: number;
+  score_pct: number | null;
   weight: number;
   issues: number;
 }
@@ -214,6 +214,8 @@ export interface ResearchReportFinding {
   json_path: string;
   confidence: number;
   message: string;
+  recommended_fix?: string;
+  origin?: string;
 }
 
 export interface CoverageCell {
@@ -228,9 +230,11 @@ export interface ClaimJudgment {
   claim_text: string;
   evidence_text: string;
   citation_id: string;
-  entailment_prob: number;
-  contradiction_prob: number;
-  neutral_prob: number;
+  entailment_prob: number | null;
+  contradiction_prob: number | null;
+  neutral_prob: number | null;
+  score_source?: string;
+  upstream_nli?: Record<string, number> | null;
   attribution_verdict: string;
   final_verdict: string;
   explanation: string;
@@ -258,18 +262,19 @@ export interface RagQualitySummary {
   upstream_model_score_pct: number | null;
   research_confidence: string;
   weights: Record<string, number>;
-  retrieval_relevance_pct: number;
+  retrieval_relevance_pct: number | null;
   context_precision_pct: number | null;
   context_recall_pct: number | null;
-  answer_correctness_pct: number;
+  answer_correctness_pct: number | null;
   completeness_pct: number;
   groundedness_pct: number | null;
   hallucination_resistance_pct: number | null;
-  citation_resolution_rate_pct: number;
-  claim_support_rate_pct: number;
-  attribution_accuracy_pct: number;
+  citation_resolution_rate_pct: number | null;
+  claim_support_rate_pct: number | null;
+  attribution_accuracy_pct: number | null;
   evidence_coverage_pct: number;
-  benchmark_accuracy_pct: number;
+  benchmark_accuracy_pct: number | null;
+  measured_weight?: number;
   claim_verdict_counts: Record<string, number>;
   coverage_matrix: Record<string, Record<string, CoverageCell>>;
   claim_judgments: ClaimJudgment[];
@@ -315,6 +320,8 @@ export interface EvaluationReliabilitySummary {
   split: string;
   source: string;
   sample_count: number;
+  attempted_cases?: number;
+  evaluator_error_count?: number;
   confusion_matrix: { tp: number; fp: number; fn: number; tn: number };
   precision: number;
   precision_ci95: [number, number];
@@ -370,6 +377,7 @@ export interface EvaluationRunSummary {
     rag_quality?: RagQualitySummary;
     trace_diagnostics?: TraceDiagnosticsSummary;
     system_performance?: SystemPerformanceSummary;
+    semantic_review?: { status: string; relevance?: string; reason?: string };
     evaluation_reliability?: EvaluationReliabilitySummary;
   }) | null;
   created_at: string;

@@ -73,18 +73,23 @@ def analyze_retries_and_repairs(
         sp for sp in (trace.spans if trace else [])
         if sp.stage == "audit" and (sp.status == "error" or sp.outputs.get("passed") is False)
     ]
+    def removed_count(value: Any) -> int:
+        return value if type(value) is int and value >= 0 else 0
+
     repair_spans = [
         sp for sp in (trace.spans if trace else [])
-        if sp.stage == "repair" or int(sp.outputs.get("removed_statements") or 0) > 0
+        if sp.stage == "repair" or removed_count(sp.outputs.get("removed_statements")) > 0
     ]
 
     pruned_count = report.audit.statements_removed_in_repair
     for sp in repair_spans:
-        removed = int(sp.outputs.get("removed_statements") or 0)
+        removed = removed_count(sp.outputs.get("removed_statements"))
         pruned_count = max(pruned_count, removed)
         retry_overhead_ms += sp.duration_ms or 0.0
 
-    if (audit_fail_spans or report.audit.initial_audit_passed is False) and pruned_count > 0:
+    audit_results = [sp.outputs.get("passed") for sp in (trace.spans if trace else []) if sp.stage == "audit"]
+    final_pass = report.audit.final_audit_passed is True or bool(audit_results and audit_results[-1] is True)
+    if (audit_fail_spans or report.audit.initial_audit_passed is False) and pruned_count > 0 and final_pass:
         first_span = audit_fail_spans[0].span_id if audit_fail_spans else None
         findings.append(
             {

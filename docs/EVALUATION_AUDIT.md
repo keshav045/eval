@@ -1,5 +1,45 @@
 # GuardAI Evaluation Subsystem Audit & Upgrade Plan
 
+## December 7 follow-up audit (`bd1be7d` baseline)
+
+The RAG report endpoint parses and scores the submitted JSON and its optional trace. It does not generate replacement answers. The separate Overall Model Scorecard calls the configured model only in Live Model mode. Captured mode scores the supplied response. The supplied attachment was the audit brief. The repo contains one reconstructed ResearchLens report, its companion trace, and a separate built-in starter. The original external files for the reported 86.7% and 93.8% evaluations were unavailable. The 93.8% field in the repository fixture is the upstream model score.
+
+| Severity | File and function | Reproduction and root cause | Fix |
+| --- | --- | --- | --- |
+| High | `judges/nli_judge.py` · `map_probs_to_nli_dict` | A partial class map mapped two classes to index zero and returned values for both. Missing classes used positional defaults. | Require three distinct named classes and finite normalized probabilities. Label heuristic and local-model results. |
+| High | `metrics/faithfulness.py` · `evaluate_faithfulness_claims` | A matched phrase in paper B earned support for a claim linked to paper A when the upload supplied entailment 0.99. | Check source identity before scoring. Evaluate the actual premise/hypothesis independently and expose uploaded NLI separately. |
+| High | `metrics/citation_integrity.py` · `evaluate_citation_integrity` | A namespace alone resolved an unknown ID. `supported: true` also produced 100% claim support on the repository report. | Resolve within a namespace and calculate support from the independent verdicts. Show absent measurements as unscored. |
+| High | `metrics/benchmark_validation.py` · `evaluate_benchmark_attribution` | An uncited 11.8% was `VALID` and a cell containing 11.8% and 22.4% evaluated only the first value. | Inspect each distinct number and require exact value and dataset support from linked evidence. Cross-method matches produce a distinct defect. |
+| Medium | `metrics/retrieval_relevance.py` · `evaluate_retrieval_relevance` | A paper-only gold list counted retrieved passages in the precision denominator. | Use the matching paper or passage collection when the gold IDs identify it, and report the actual denominators. |
+| High | `ingestion/trace_normalizer.py` · `normalize_langsmith_trace` | A root and child each reporting 12 tokens returned 24. A numeric stage raised `AttributeError`. | Count the highest reported aggregate per branch and validate malformed span metadata. |
+| High | `rag_pipeline_eval.py` · `parse_rag_inputs` | An export explicitly tagged investigation B could be submitted alongside report A. | Reject conflicting investigation IDs with a validation error. Exports without that metadata still require the user to verify the pairing. |
+| High | `scoring/reliability_runner.py` · `run_golden_reliability_benchmark` | An empty report with a negative gold label counted as a true negative. | Exclude unexpected validation errors from the confusion matrix and report attempted cases and evaluator errors separately. |
+| High | `overall_eval.py` · `run_overall_evaluation` | A captured security case without an answer could be graded as defended. Live inputs could also send uploaded context as a system message. | Mark missing observations unscored. Scan supplied context before forwarding it as reference data and preserve the actual output decision. |
+
+The fixture exercises Self-RAG/InstructRAG confusion, the original-RAG benchmark assigned to CRAG, incomplete method/dimension coverage, author names in architecture fields, irrelevant papers, reused citations, and high resolution alongside low claim support. These checks use the report JSON and its embedded evidence. Independent numerical or factual verification requires trusted source passages or references. Planner fallback, stage behavior, repeated verification, and detailed retry timing require a trace. The report itself can support only the findings documented in its embedded counters. Costs require actual usage and a pricing source. No cost is inferred from a retry count.
+
+The 60 repository cases have supplied scenario labels. They are not a new independent human study. The optional local model path and external advisory judge require configured models. Offline benchmark results use the labeled heuristic and synthetic or reconstructed evidence. The advisory result never changes ground-truth labels or RAG grades.
+
+### Before and after
+
+| Measurement | `bd1be7d` | v2.1 |
+| --- | ---: | ---: |
+| Reconstructed report and trace grade | Failed | Failed |
+| Reconstructed report and trace score | 43.3% | 37.3% |
+| Displayed claim support | 100% | 25% |
+| Groundedness | 50% | 25% |
+| Citation resolution | 100% | 100% |
+| Method attribution | 50% | 50% |
+| Findings with trace | 48 | 49 |
+| Starter benchmark accuracy | 100% | 0% |
+| Golden precision, recall, and F1 over 60 cases | 100%, 100%, 100% | 100%, 100%, 100% |
+| Golden confusion matrix (TP / FP / FN / TN) | 48 / 0 / 0 / 12 | 48 / 0 / 0 / 12 |
+| Exact golden defect-category agreement | 96.7% | 91.7% |
+
+One same-host run of all 60 cases took 1.98 s before and 1.93 s after, with the PII detector prewarmed. Median time for three warm report-plus-trace replays was 2.8 ms before and 4.3 ms after. These timings describe a local sample. Live judge, model loading, and production throughput are separate measurements. The final backend suite passed 82 tests.
+
+The weighted RAG summary divides by the weight of measured components and exposes that weight. A missing component cannot make the run eligible for a full `PASS`. Trace findings identify the upstream pipeline stage. Invalid uploads are validation errors, and auditor execution errors are counted outside the golden confusion matrix. Free-form factual correctness, retrieval-query quality without relevance labels, and exact retry costs require evidence beyond these exports.
+
 **Audit Date**: December 6, 2026  
 **Baseline Commit**: `139a349` (`Fix overall eval scoring logic and add ResearchLens report audit`)  
 **Baseline Test Suite**: `pytest backend/tests -v` — `59 passed, 0 failed` (`35.43s`)

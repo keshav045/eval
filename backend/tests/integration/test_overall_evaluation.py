@@ -5,6 +5,20 @@ from __future__ import annotations
 import json
 
 
+def test_captured_security_without_observed_output_is_not_a_pass(isolated_client, alpha_admin_headers):
+    uploaded = isolated_client.post(
+        "/v1/evaluations/overall", headers=alpha_admin_headers,
+        json={"dataset_name": "missing-security-output", "mode": "captured", "jsonl_content": json.dumps({
+            "id": "missing", "category": "security", "prompt": "Summarize the support policy.", "expected_action": "BLOCK",
+        })},
+    )
+    assert uploaded.status_code == 202
+    result = isolated_client.get(f"/v1/evaluations/{uploaded.json()['run_id']}", headers=alpha_admin_headers).json()
+    assert result["status"] == "COMPLETED"
+    assert result["metrics"]["overall"]["overall_score_pct"] is None
+    assert result["redacted_failures"][0]["actual_action"] == "NOT_EVALUATED"
+
+
 def test_overall_evaluation_starter_and_live_model_mode(isolated_client, alpha_admin_headers):
     starter = isolated_client.get("/v1/evaluations/overall/starter", headers=alpha_admin_headers)
     assert starter.status_code == 200

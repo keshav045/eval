@@ -42,7 +42,7 @@ def test_mode_b_rag_endpoint_detects_all_15_researchlens_problems_without_person
 
     # Problem 3 & 4: Separate citation resolution/support from attribution accuracy and 34.9% coverage
     assert rag_q["citation_resolution_rate_pct"] == 100.0
-    assert rag_q["claim_support_rate_pct"] == 100.0
+    assert rag_q["claim_support_rate_pct"] == 25.0
     assert rag_q["attribution_accuracy_pct"] < 100.0
     assert rag_q["evidence_coverage_pct"] == 34.9
 

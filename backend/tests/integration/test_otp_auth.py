@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 from backend.app.config import get_settings
@@ -123,6 +124,49 @@ def test_email_otp_signup_persistence_recovery_and_logout(
         json={"id": "app-acme-rag", "name": "Acme RAG"},
     )
     assert app2.status_code == 201
+    captured_run = isolated_client.post(
+        "/v1/evaluations/overall",
+        headers=ses1_headers,
+        json={
+            "dataset_name": "maintenance-app",
+            "mode": "captured",
+            "application_id": app2.json()["id"],
+            "jsonl_content": json.dumps({
+                "prompt": "When is the next equipment inspection?",
+                "answer": "The next equipment inspection is on Friday.",
+                "reference_answer": "The next equipment inspection is on Friday.",
+                "expected_topics": ["Friday"],
+                "latency_ms": 125,
+            }),
+        },
+    )
+    assert captured_run.status_code == 202
+    captured_url = f"/v1/evaluations/{captured_run.json()['run_id']}"
+    captured = isolated_client.get(captured_url, headers=ses1_headers).json()
+    assert captured["application_id"] == app2.json()["id"]
+    assert captured["status"] == "COMPLETED"
+    overall = captured["metrics"]["overall"]
+    assert overall["mode"] == "captured"
+    assert overall["categories"]["correctness"]["score_pct"] == 100.0
+    assert overall["latency_p50_ms"] == 125
+    assert isolated_client.get(captured_url, headers=alpha_admin_headers).status_code == 404
+
+    starter = isolated_client.get("/v1/evaluations/rag/starter", headers=ses1_headers)
+    assert starter.status_code == 200
+    rag_run = isolated_client.post(
+        "/v1/evaluations/rag",
+        headers=ses1_headers,
+        json={"dataset_name": "support-answers", "report_json": starter.json()["report_json"]},
+    )
+    assert rag_run.status_code == 202
+    assert rag_run.json()["application_id"] != app2.json()["id"]
+    rag_url = f"/v1/evaluations/{rag_run.json()['run_id']}"
+    rag = isolated_client.get(rag_url, headers=ses1_headers).json()
+    assert rag["status"] == "COMPLETED"
+    assert rag["metrics"]["rag_quality"]["citation_resolution_rate_pct"] == 100.0
+    assert rag["metrics"]["rag_quality"]["retrieval_relevance_pct"] == 100.0
+    assert isolated_client.get(rag_url, headers=alpha_admin_headers).status_code == 404
+
     scan_res = isolated_client.post(
         "/v1/scan/input",
         headers=ses1_headers,

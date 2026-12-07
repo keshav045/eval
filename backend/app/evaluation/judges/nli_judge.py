@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import math
+from functools import lru_cache
+from pathlib import Path
 import re
 from typing import Any
 
 from backend.app.evaluation.judges.rule_based_judge import TOKEN_RE
+from backend.app.config import get_settings
 
 
 _NEGATION_WORDS = {"no", "not", "never", "neither", "nor", "without", "cannot", "can't", "none", "lack", "lacks", "failed"}
@@ -32,77 +36,60 @@ def resolve_nli_label_indices(id2label: dict[int | str, str] | None) -> dict[str
 
     Prevents subtle NLI bugs where MNLI/DeBERTa checkpoints differ on index order or argmax is misused.
     """
-    if not id2label:
-        # Standard MNLI default only when id2label metadata is unavailable
-        return {"contradiction": 0, "neutral": 1, "entailment": 2}
-
-    mapping: dict[str, int] = {}
-    for raw_idx, raw_lbl in id2label.items():
-        idx = int(raw_idx)
-        lbl = str(raw_lbl).strip().upper()
-        if "ENTAIL" in lbl:
-            mapping["entailment"] = idx
-        elif "CONTRADICT" in lbl:
-            mapping["contradiction"] = idx
-        elif "NEUTRAL" in lbl:
-            mapping["neutral"] = idx
-
-    if len(mapping) == 3:
-        return mapping
-
-    # Handle generic LABEL_0/1/2 fallback carefully only if named labels are absent
-    if len(id2label) == 3 and "contradiction" not in mapping and "entailment" not in mapping:
-        raise ValueError(
-            f"Ambiguous NLI label map {id2label!r}: explicit ENTAILMENT/NEUTRAL/CONTRADICTION labels required."
-        )
-    return {
-        "contradiction": mapping.get("contradiction", 0),
-        "neutral": mapping.get("neutral", 1),
-        "entailment": mapping.get("entailment", 2),
-    }
+    try:
+        mapping = {str(label).strip().lower(): int(index) for index, label in (id2label or {}).items()}
+    except (TypeError, ValueError):
+        mapping = {}
+    if len(id2label or {}) != 3 or set(mapping) != {"contradiction", "neutral", "entailment"} or set(mapping.values()) != {0, 1, 2}:
+        raise ValueError("Ambiguous NLI label map: three distinct, explicitly named classes are required.")
+    return mapping
 
 
 def map_probs_to_nli_dict(probs: list[float], id2label: dict[int | str, str] | None = None) -> dict[str, float]:
     """Map raw probability vector via explicit label-name indices without taking blind argmax."""
-    if len(probs) < 3:
+    if len(probs) != 3:
         raise ValueError(f"Expected 3-class NLI probability vector, got length {len(probs)}.")
     idx_map = resolve_nli_label_indices(id2label)
-    total = sum(max(0.0, float(probs[i])) for i in idx_map.values())
-    if total <= 0.0:
-        return {"entailment": 0.0, "neutral": 1.0, "contradiction": 0.0}
+    total = sum(probs)
+    if any(not math.isfinite(p) or not 0 <= p <= 1 for p in probs) or not math.isclose(total, 1.0, abs_tol=0.02):
+        raise ValueError("Invalid NLI probabilities: expected finite values in [0, 1] summing to one.")
     return {
-        label: round(max(0.0, float(probs[idx])) / total, 4)
+        label: round(probs[idx] / total, 4)
         for label, idx in idx_map.items()
     }
+
+
+@lru_cache(maxsize=1)
+def _load_local_model(path: str):
+    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+    directory = Path(path)
+    if not directory.is_dir():
+        raise ValueError("The configured local RAG NLI model directory does not exist.")
+    tokenizer = AutoTokenizer.from_pretrained(directory, local_files_only=True, trust_remote_code=False)
+    model = AutoModelForSequenceClassification.from_pretrained(directory, local_files_only=True, trust_remote_code=False)
+    resolve_nli_label_indices(model.config.id2label)
+    return tokenizer, model.eval()
 
 
 class NLIJudge:
     """Cached entailment/contradiction/neutral scorer honoring explicit NLI vectors and label indices."""
 
     def __init__(self) -> None:
+        self.model_path = get_settings().rag_nli_model_path
         self._cache: dict[str, dict[str, float]] = {}
         self.cache_hits = 0
         self.cache_misses = 0
+
+    @property
+    def score_source(self) -> str:
+        return "local_nli_model" if self.model_path else "offline_heuristic"
 
     def score_pair(
         self,
         premise: str,
         hypothesis: str,
-        *,
-        precomputed_nli: dict[str, float] | None = None,
     ) -> dict[str, float]:
-        if precomputed_nli:
-            ent = float(precomputed_nli.get("entailment", 0.0))
-            neu = float(precomputed_nli.get("neutral", 0.0))
-            con = float(precomputed_nli.get("contradiction", 0.0))
-            tot = ent + neu + con
-            if tot > 0 and all(v >= 0.0 for v in (ent, neu, con)) and abs(tot - 1.0) <= 0.06:
-                return {
-                    "entailment": round(ent / tot, 4),
-                    "neutral": round(neu / tot, 4),
-                    "contradiction": round(con / tot, 4),
-                }
-
         norm_p = " ".join((premise or "").lower().split())
         norm_h = " ".join((hypothesis or "").lower().split())
         key = hashlib.sha256(f"{norm_p}\n||{norm_h}".encode("utf-8")).hexdigest()
@@ -115,6 +102,17 @@ class NLIJudge:
             res = {"entailment": 0.05, "neutral": 0.90, "contradiction": 0.05}
             self._cache[key] = res
             return res
+        if self.model_path:
+            import torch
+
+            tokenizer, model = _load_local_model(self.model_path)
+            max_length = min(getattr(model.config, "max_position_embeddings", 512), 512)
+            inputs = tokenizer(premise, hypothesis, return_tensors="pt", truncation=True, max_length=max_length)
+            with torch.inference_mode():
+                probabilities = model(**inputs).logits[0].softmax(dim=-1).tolist()
+            result = map_probs_to_nli_dict(probabilities, model.config.id2label)
+            self._cache[key] = result
+            return result
 
         p_toks = [t for t in TOKEN_RE.findall(norm_p) if t not in _STOPWORDS]
         h_toks = [t for t in TOKEN_RE.findall(norm_h) if t not in _STOPWORDS]

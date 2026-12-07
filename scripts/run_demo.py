@@ -39,13 +39,13 @@ def main() -> None:
         nexus = _ScopedClient(raw_client, DEV_SYNTHETIC_KEYS["nexus_caller"]["raw"])
         admin = _ScopedClient(raw_client, DEV_SYNTHETIC_KEYS["alpha_admin"]["raw"])
 
-        print("=== 1. ResearchLens RAG Security Demo ===")
+        print("=== 1. Document Q&A Security Demo ===")
         rag_out = run_researchlens_flow(
             caller, "Explain deterministic tool authorization using our research notes."
         )
         print(json.dumps(rag_out, indent=2))
 
-        print("\n=== 2. Nexus AI Voice Approval Demo ===")
+        print("\n=== 2. Voice Assistant Approval Demo ===")
         nexus_out = run_nexus_voice_flow(
             nexus,
             admin,

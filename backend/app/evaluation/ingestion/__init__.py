@@ -1,4 +1,4 @@
-"""Ingestion package for ResearchLens reports and LangSmith traces."""
+"""Ingestion package for RAG reports and LangSmith traces."""
 
 from backend.app.evaluation.ingestion.json_loader import (
     MAX_REPORT_BYTES,

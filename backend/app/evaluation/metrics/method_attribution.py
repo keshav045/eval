@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from backend.app.evaluation.ingestion.schema_validator import NormalizedPaper, NormalizedResearchReport
@@ -27,26 +28,25 @@ def resolve_paper_method(paper: NormalizedPaper | None) -> str | None:
 
 
 def extract_target_methods(report: NormalizedResearchReport) -> list[str]:
-    """Identify target research methods required by the user's question and/or table."""
-    q = report.question
-    found: list[str] = []
-    q_low = q.lower()
-    if "retrieval-augmented generation (rag)" in q_low or "rag," in q_low or " rag " in f" {q_low} ":
-        found.append("RAG")
-    if "self-rag" in q_low or "self rag" in q_low:
-        found.append("Self-RAG")
-    if "corrective rag" in q_low or "crag" in q_low:
-        found.append("CRAG")
-    if "instructrag" in q_low:
-        found.append("InstructRAG")
-    if "graphrag" in q_low:
-        found.append("GraphRAG")
+    """Use declared methods when available, and infer targets for older reports."""
+    if report.target_methods is not None:
+        candidates = report.target_methods
+    else:
+        question = report.question.casefold()
+        candidates = sorted(infer_method_mentions(report.question))
+        if re.search(r"(?<![\w-])rag\b", question) or "retrieval-augmented generation" in question:
+            candidates.insert(0, "RAG")
+        for row in report.comparison_table:
+            method = canonicalize_method_name(row.method)
+            if method and re.search(rf"(?<!\w){re.escape(method.casefold())}(?!\w)", question):
+                candidates.append(method)
 
-    for row in report.comparison_table:
-        m = canonicalize_method_name(row.method)
-        if m and m not in found and m.lower() != "deseq2":
-            found.append(m)
-    return found
+    unique: dict[str, str] = {}
+    for name in candidates:
+        method = canonicalize_method_name(name)
+        if method:
+            unique.setdefault(method.casefold(), method)
+    return list(unique.values())
 
 
 def evaluate_method_attribution(report: NormalizedResearchReport) -> dict[str, Any]:
@@ -80,9 +80,7 @@ def evaluate_method_attribution(report: NormalizedResearchReport) -> dict[str, A
                 if len(ev_m) == 1:
                     source_method = next(iter(ev_m))
 
-        text_mentions = infer_method_mentions(claim.text)
-
-        if claimed_method and source_method and claimed_method != source_method:
+        if claimed_method and source_method and claimed_method.casefold() != source_method.casefold():
             checked_claims += 1
             reason = (
                 f"Method misattribution: statement claims to describe '{claimed_method}', "
@@ -105,36 +103,6 @@ def evaluate_method_attribution(report: NormalizedResearchReport) -> dict[str, A
                     "citation_id": claim.citation_id,
                     "claimed_method": claimed_method,
                     "source_method": source_method,
-                    "verdict": "MISATTRIBUTED_METHOD",
-                    "explanation": reason,
-                }
-            )
-        elif claimed_method and text_mentions and claimed_method in text_mentions and any(
-            other != claimed_method for other in text_mentions
-        ):
-            # e.g., "Self-RAG uses explicit denoising rationales from InstructRAG without special reflection tokens"
-            other_methods = sorted(m for m in text_mentions if m != claimed_method)
-            checked_claims += 1
-            reason = (
-                f"Cross-method conflation: text for '{claimed_method}' attributes mechanisms from {', '.join(other_methods)}."
-            )
-            findings.append(
-                {
-                    "id": f"attribution:claim_conflation:claims[{idx}]",
-                    "category": "method_attribution",
-                    "defect_kind": "structural_defect",
-                    "severity": "high",
-                    "json_path": f"claims[{idx}]",
-                    "confidence": 0.94,
-                    "message": reason,
-                }
-            )
-            claim_verdicts.append(
-                {
-                    "claim_index": idx,
-                    "citation_id": claim.citation_id,
-                    "claimed_method": claimed_method,
-                    "source_method": other_methods[0],
                     "verdict": "MISATTRIBUTED_METHOD",
                     "explanation": reason,
                 }
@@ -169,10 +137,7 @@ def evaluate_method_attribution(report: NormalizedResearchReport) -> dict[str, A
         row_method = canonicalize_method_name(row.method)
         paper = paper_map.get(row.paper_id) if row.paper_id else None
         source_method = resolve_paper_method(paper)
-        row_blob = " ".join(str(v) for v in row.cells.values() if isinstance(v, str))
-        blob_mentions = infer_method_mentions(row_blob)
-
-        if row_method and source_method and row_method != source_method:
+        if row_method and source_method and row_method.casefold() != source_method.casefold():
             findings.append(
                 {
                     "id": f"attribution:table_row_paper_mismatch:comparisonTable[{r_idx}]",
@@ -187,26 +152,12 @@ def evaluate_method_attribution(report: NormalizedResearchReport) -> dict[str, A
                     ),
                 }
             )
-        elif row_method and any(m != row_method and row_method != "RAG" for m in blob_mentions):
-            conflicting = [m for m in sorted(blob_mentions) if m != row_method]
-            if any(m in {"InstructRAG", "CRAG", "Self-RAG"} for m in conflicting):
-                findings.append(
-                    {
-                        "id": f"attribution:table_row_content_conflation:comparisonTable[{r_idx}]",
-                        "category": "method_attribution",
-                        "defect_kind": "structural_defect",
-                        "severity": "high",
-                        "json_path": f"comparisonTable[{r_idx}]",
-                        "confidence": 0.92,
-                        "message": f"Table row for '{row_method}' relies on {', '.join(conflicting)} concepts/evidence.",
-                    }
-                )
 
     # Check foundational/primary paper availability per target method
     target_methods = extract_target_methods(report)
     foundational_status: dict[str, dict[str, Any]] = {}
     for tm in target_methods:
-        matching_papers = [p for p in report.papers if resolve_paper_method(p) == tm]
+        matching_papers = [p for p in report.papers if (resolve_paper_method(p) or "").casefold() == tm.casefold()]
         primary_parsed = [
             p for p in matching_papers
             if p.source_type in {"primary", "unknown"} and p.pdf_status not in {"failed", "invalid_pdf_header", "abstract_only"}
@@ -256,7 +207,7 @@ def evaluate_method_attribution(report: NormalizedResearchReport) -> dict[str, A
         "score": score,
         "checked_claims": checked_claims,
         "correctly_attributed_claims": correct_claims,
-        "attribution_accuracy": round(correct_claims / checked_claims, 4) if checked_claims > 0 else score,
+        "attribution_accuracy": round(correct_claims / checked_claims, 4) if checked_claims else None,
         "foundational_sources": foundational_status,
         "claim_verdicts": claim_verdicts,
         "findings": findings,

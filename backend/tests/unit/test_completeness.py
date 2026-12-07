@@ -78,3 +78,23 @@ def test_completeness_does_not_trust_optimistic_objective_name_mentions():
     assert matrix["architecture"]["RAG"]["status"] == "MISSING"
     assert matrix["benchmarks"]["CRAG"]["status"] == "NOT_APPLICABLE"
     assert comp["score"] < 0.50
+
+
+def test_explicit_custom_methods_use_only_declared_targets():
+    report, _ = load_and_normalize_report({
+        "question": "Compare Scheduled and Threshold inspections.",
+        "target_methods": ["Scheduled", "Threshold"],
+        "sources": [
+            {"id": "guide", "title": "Inspection guide", "method_focus": "scheduled"},
+        ],
+        "comparison_table": [
+            {"method": "SCHEDULED", "paper_id": "guide", "interval": "Each Monday"},
+            {"method": "Emergency", "interval": "As needed"},
+        ],
+    })
+
+    result = evaluate_completeness(report, required_dimensions=["interval"])
+    matrix = result["coverage_matrix"]["interval"]
+    assert set(matrix) == {"Scheduled", "Threshold"}
+    assert matrix["Scheduled"]["status"] in {"SUPPORTED", "PARTIALLY_SUPPORTED"}
+    assert matrix["Threshold"]["status"] == "MISSING"

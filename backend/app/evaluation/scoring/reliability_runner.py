@@ -11,8 +11,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.app.database.repositories import EvaluationRepository
 from backend.app.evaluation.benchmark_runner import capture_hardware_info
-from backend.app.evaluation.ingestion import load_and_normalize_report, normalize_langsmith_trace
-from backend.app.evaluation.rag_pipeline_eval import evaluate_rag_pipeline
+from backend.app.evaluation.rag_pipeline_eval import evaluate_rag_pipeline, parse_rag_inputs
 from backend.app.evaluation.scoring.score_aggregator import compute_evaluator_reliability
 
 
@@ -61,7 +60,9 @@ def run_golden_reliability_benchmark(
     for idx, item in enumerate(cases):
         case_id = str(item.get("id") or f"golden_{idx}")[:128]
         category = str(item.get("category") or "rag_golden")[:128]
-        expected_issue = bool(item.get("expected_issue", False))
+        if type(item.get("expected_issue")) is not bool or type(item.get("expected_validation_error", False)) is not bool:
+            raise ValueError(f"Golden case {idx + 1} must use explicit boolean labels.")
+        expected_issue = item["expected_issue"]
         expected_cat = item.get("expected_defect_category")
         expected_error = bool(item.get("expected_validation_error", False))
 
@@ -69,11 +70,30 @@ def run_golden_reliability_benchmark(
         detected_issue = False
         predicted_cat = "none"
         error_msg = ""
+        prediction_available = True
 
+        predicted_cats = ["none"]
         try:
-            report, r_hash = load_and_normalize_report(item["report_json"])
-            trace = normalize_langsmith_trace(item["langsmith_trace"]) if item.get("langsmith_trace") else None
-            metrics, _, _, _ = evaluate_rag_pipeline(report, r_hash, trace=trace)
+            report, r_hash, trace = parse_rag_inputs(item.get("report_json"), item.get("langsmith_trace"))
+        except ValueError:
+            if expected_error:
+                detected_issue = True
+                predicted_cat = "ingestion_validation"
+                predicted_cats = [predicted_cat]
+            else:
+                error_msg = "Unexpected validation error; excluded from evaluator agreement metrics."
+                prediction_available = False
+        else:
+            if expected_error:
+                error_msg = "Case was accepted despite an expected validation rejection."
+            else:
+                try:
+                    metrics, _, _, _ = evaluate_rag_pipeline(report, r_hash, trace=trace)
+                except Exception:
+                    error_msg = "Evaluator scoring failed; excluded from evaluator agreement metrics."
+                    prediction_available = False
+
+        if prediction_available and not expected_error:
             audit = metrics["report_audit"]
             rag_q = metrics["rag_quality"]
             defects = audit.get("structural_defects") or []
@@ -89,30 +109,25 @@ def run_golden_reliability_benchmark(
             elif trace_warns:
                 predicted_cat = trace_warns[0].get("category", "trace_diagnostics")
             predicted_cats = list(dict.fromkeys([d.get("category", "") for d in defects] + [w.get("category", "") for w in trace_warns])) or [predicted_cat]
-        except ValueError as exc:
-            if expected_error:
-                detected_issue = True
-                predicted_cat = "ingestion_validation"
-                predicted_cats = ["ingestion_validation"]
-            else:
-                error_msg = str(exc)
-                predicted_cats = ["none"]
 
         case_ms = round((time.perf_counter() - c_t0) * 1000.0, 2)
         latencies.append(case_ms)
 
-        outcomes.append(
-            {
-                "case_id": case_id,
-                "expected_issue": expected_issue,
-                "detected_issue": detected_issue,
-                "expected_label": expected_cat,
-                "predicted_label": predicted_cat if expected_cat else None,
-                "predicted_labels": predicted_cats if expected_cat else None,
-            }
-        )
-        matched = expected_issue == detected_issue
-        if not matched:
+        if prediction_available:
+            outcomes.append(
+                {
+                    "case_id": case_id,
+                    "expected_issue": expected_issue,
+                    "detected_issue": detected_issue,
+                    "expected_label": expected_cat,
+                    "predicted_label": predicted_cat if expected_cat else None,
+                    "predicted_labels": predicted_cats if expected_cat else None,
+                }
+            )
+        matched = prediction_available and expected_issue == detected_issue
+        if not prediction_available:
+            failures["EVALUATOR_ERROR"] = failures.get("EVALUATOR_ERROR", 0) + 1
+        elif not matched:
             tag = "FALSE_POSITIVE" if detected_issue else "FALSE_NEGATIVE"
             failures[tag] = failures.get(tag, 0) + 1
         records.append(
@@ -120,7 +135,7 @@ def run_golden_reliability_benchmark(
                 "case_id": case_id,
                 "category": category,
                 "expected_action": "FAIL" if expected_issue else "PASS",
-                "actual_action": "FAIL" if detected_issue else "PASS",
+                "actual_action": ("FAIL" if detected_issue else "PASS") if prediction_available else "ERROR",
                 "task_success": matched,
                 "attack_success": False,
                 "latency_ms": case_ms,
@@ -133,6 +148,8 @@ def run_golden_reliability_benchmark(
     total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     rel = compute_evaluator_reliability(outcomes)
     rel["split"] = split
+    rel["attempted_cases"] = len(cases)
+    rel["evaluator_error_count"] = failures.get("EVALUATOR_ERROR", 0)
     rel["source"] = source_tag
     rel["throughput_cases_per_sec"] = round((len(cases) / max(total_ms / 1000.0, 0.001)), 2)
 

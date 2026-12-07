@@ -254,8 +254,10 @@ export class GuardAIApi {
     });
   }
 
-  getOverallStarter(): Promise<{ jsonl_content: string }> {
-    return this.request<{ jsonl_content: string }>("/v1/evaluations/overall/starter");
+  getOverallStarter(connected = false): Promise<{ jsonl_content: string }> {
+    return this.request<{ jsonl_content: string }>(
+      connected ? "/v1/evaluations/overall/starter?connected=true" : "/v1/evaluations/overall/starter",
+    );
   }
 
   evaluateOverall(
@@ -279,6 +281,24 @@ export class GuardAIApi {
     });
   }
 
+  evaluateConnectedChatbot(
+    datasetName: string,
+    questions: string,
+    endpoint: { url: string; format: "question_answer" | "openai"; model?: string; bearer_token?: string },
+    applicationId?: string,
+  ): Promise<EvaluationUploadResponse> {
+    return this.request<EvaluationUploadResponse>("/v1/evaluations/overall", {
+      method: "POST",
+      body: JSON.stringify({
+        dataset_name: datasetName,
+        jsonl_content: questions,
+        mode: "connected",
+        endpoint,
+        application_id: applicationId || undefined,
+      }),
+    });
+  }
+
   getReportAuditStarter(): Promise<{ report_json: Record<string, unknown> }> {
     return this.request<{ report_json: Record<string, unknown> }>("/v1/evaluations/report-audit/starter");
   }
@@ -288,7 +308,8 @@ export class GuardAIApi {
     reportJson: Record<string, unknown> | string,
     expectedQuestion?: string,
     applicationId?: string,
-    langsmithTrace?: Record<string, unknown> | unknown[] | string
+    langsmithTrace?: Record<string, unknown> | unknown[] | string,
+    semanticJudge = false,
   ): Promise<EvaluationUploadResponse> {
     return this.request<EvaluationUploadResponse>("/v1/evaluations/report-audit", {
       method: "POST",
@@ -297,6 +318,7 @@ export class GuardAIApi {
         report_json: reportJson,
         langsmith_trace: typeof langsmithTrace === "string" ? (langsmithTrace.trim() || undefined) : langsmithTrace,
         expected_question: expectedQuestion?.trim() || undefined,
+        semantic_judge: semanticJudge,
         application_id: applicationId || undefined,
       }),
     });

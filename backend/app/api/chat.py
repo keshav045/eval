@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from backend.app.config import Settings, get_settings
 from backend.app.database.session import get_db
 from backend.app.dependencies import get_llm_provider, resolve_policy_config
+from backend.app.evaluation.answer_quality import assess_live_reply
 from backend.app.observability.audit import record_audit_event
 from backend.app.pipelines.agent_pipeline import AgentPipeline
 from backend.app.pipelines.input_pipeline import InputPipeline
@@ -188,6 +189,7 @@ async def chat_completions(
 
     # 2. Optional RAG document scanning & quarantine
     quarantined_doc_ids: list[str] = []
+    safe_evidence: dict[str, str] = {}
     if payload.documents:
         doc_scanner = DocumentScanner()
         doc_results, _, doc_failed = await doc_scanner.scan_batch(
@@ -221,7 +223,9 @@ async def chat_completions(
                 if citation.decision.action == DecisionAction.REDACT:
                     input_redaction_reasons.update(citation.decision.reasons)
                 cite = citation.sanitized_text or f"document-{index}"
-                safe_evidence_blocks.append(f"[citation:{cite}] {dr.sanitized_text}")
+                if dr.sanitized_text:
+                    safe_evidence_blocks.append(f"[citation:{cite}] {dr.sanitized_text}")
+                    safe_evidence.setdefault(cite, dr.sanitized_text)
         if safe_evidence_blocks:
             # Separate untrusted evidence role clearly from system instructions
             sanitized_messages.insert(
@@ -360,9 +364,16 @@ async def chat_completions(
     )
     scanner_ms += out_res.scanner_latency_ms
     all_findings.extend(out_res.findings)
+    blocked_output = out_res.decision.action in {DecisionAction.BLOCK, DecisionAction.REVIEW}
+    reply_quality = assess_live_reply(
+        None if blocked_output or out_res.decision.detector_failed else out_res.sanitized_text,
+        safe_evidence,
+        out_res.findings,
+    )
+    output_reasons = [*out_res.decision.reasons, *reply_quality.reason_codes]
     total_ms = (time.perf_counter() - t0) * 1000
 
-    if out_res.decision.action in {DecisionAction.BLOCK, DecisionAction.REVIEW}:
+    if blocked_output:
         record_audit_event(
             db=db,
             ctx=ctx,
@@ -371,7 +382,7 @@ async def chat_completions(
             policy_version=policy_version,
             model_version=model_version,
             attack_score=max_attack_score,
-            reason_codes=out_res.decision.reasons,
+            reason_codes=output_reasons,
             findings=all_findings,
             scanner_latency_ms=scanner_ms,
             provider_latency_ms=provider_ms,
@@ -381,7 +392,8 @@ async def chat_completions(
         detail = {
             "request_id": req_id,
             "decision": out_res.decision.action.value,
-            "reason_codes": out_res.decision.reasons,
+            "reason_codes": output_reasons,
+            "reply_quality": reply_quality.model_dump(),
             "policy_version": policy_version,
         }
         if out_res.decision.action == DecisionAction.REVIEW:
@@ -394,7 +406,10 @@ async def chat_completions(
         if out_res.decision.action == DecisionAction.REDACT or input_redaction_reasons
         else DecisionAction.ALLOW
     )
-    final_reasons = sorted(input_redaction_reasons.union(out_res.decision.reasons))
+    final_reasons = [
+        *sorted(input_redaction_reasons.union(out_res.decision.reasons)),
+        *reply_quality.reason_codes,
+    ]
     record_audit_event(
         db=db,
         ctx=ctx,
@@ -429,6 +444,7 @@ async def chat_completions(
         ),
         guardai=GuardAIMetadata(
             request_id=req_id,
+            reply_quality=reply_quality,
             decision=final_decision,
             policy_version=policy_version,
             attack_score=max_attack_score,

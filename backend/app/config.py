@@ -52,6 +52,7 @@ class Settings(BaseSettings):
 
     # Downstream provider
     llm_provider: Literal["mock", "groq"] = "mock"
+    rag_nli_model_path: str | None = None
     groq_api_key: SecretStr | None = None
     groq_model: str = "openai/gpt-oss-20b"
     groq_base_url: str = "https://api.groq.com/openai/v1"

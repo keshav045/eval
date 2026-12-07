@@ -21,12 +21,27 @@ GuardAI strictly separates **Mode A (General LLM / Model Quality)** from **Mode 
   - Output (`metrics.overall`):
     - Published weights (`security: 0.25`, `pii: 0.25`, `correctness: 0.20`, `faithfulness: 0.15`, `hallucination: 0.15`), separate `score_pct` vs `pass_rate_pct`, `threshold_pct`, `not_evaluated` (`INSUFFICIENT_EVIDENCE` when `evidence` is empty), critical hard gates (`CRITICAL_GATE_FAILED`), provisional small-sample grades (`PROVISIONAL_PASS` when `N < 25`), `metric_provenance`, and `latency_p50_ms` / `latency_p95_ms` (`null` if unmeasured in `captured` mode).
 
-### Mode B: RAG Pipeline & ResearchLens Report Evaluation
-- **`GET /v1/evaluations/rag/starter`** *(alias: `GET /v1/evaluations/report-audit/starter`)* — Returns starter ResearchLens investigation JSON.
+### Connected Chatbot Evaluation
+
+Use `POST /v1/evaluations/overall` with `mode: "connected"` and an `endpoint` object.
+
+| Endpoint field | Value |
+| --- | --- |
+| `url` | Complete public HTTPS endpoint URL on port 443. Redirects are treated as failed requests. |
+| `format` | `question_answer` sends `{"question":"..."}` and reads `answer`. `openai` sends one user message and reads `choices[0].message.content`. |
+| `model` | Model name or deployment identifier required with `openai`. |
+| `bearer_token` | Optional bearer token used for this run. |
+
+Each dataset row supplies `prompt` and a quality category with relevant grading criteria. Use `reference_answer` or `expected_topics` for correctness, `evidence` for faithfulness, and evidence, topics, or `known_false_claims` for hallucination indicators. `GET /v1/evaluations/overall/starter?connected=true` returns example questions without recorded answers.
+
+Poll `GET /v1/evaluations/{run_id}`. Results report measured response latency, quality scores, and the reasons for skipped cases. A partially scored run has grade `INCOMPLETE`. Each run accepts up to 40 questions, with an eight-second request deadline and a 90-second delivery budget. The endpoint URL, bearer token, prompts, and replies stay out of saved evaluation results.
+
+### Mode B: RAG Answer and Source Evaluation
+- **`GET /v1/evaluations/rag/starter`** *(alias: `GET /v1/evaluations/report-audit/starter`)* — Returns a synthetic example with a question, answer, source, and cited claims.
 - **`POST /v1/evaluations/rag`** *(backward-compatible alias: `POST /v1/evaluations/report-audit`)*
   - Request body (`ResearchReportAuditRequest`):
     - `dataset_name`: run label
-    - `report_json`: ResearchLens JSON object or raw JSON string (up to 5 MiB)
+    - `report_json`: JSON object or raw JSON string (up to 5 MiB). Use `question`, `answer`, `sources` (each with `id`, `title`, and `text`), and optional `claims` and `evidence`. Link claims and evidence to sources with `source_id`. For comparison reports, set `target_methods` inside the report to declare the methods to evaluate.
     - `langsmith_trace` *(optional)*: LangSmith run/span JSON (flat spans or nested `child_runs` tree)
     - `expected_question` *(optional)*: topic question override
     - `required_dimensions` *(optional)*: defaults to auto-inferred dimensions (`architecture`, `retrieval_strategy`, `hallucination_mitigation`, `benchmarks`, `failure_modes`, `best_use_scenarios`)

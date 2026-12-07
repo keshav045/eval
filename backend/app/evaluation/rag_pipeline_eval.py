@@ -1,8 +1,10 @@
-"""Mode B: Unified RAG Pipeline & ResearchLens Report + LangSmith Trace Evaluator."""
+"""Mode B: Unified RAG Pipeline & RAG Report + LangSmith Trace Evaluator."""
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
+import hashlib
 import logging
 import re
 import time
@@ -10,6 +12,7 @@ from typing import Any
 
 from sqlalchemy.orm import sessionmaker
 
+from backend.app.config import get_settings
 from backend.app.database.repositories import EvaluationRepository
 from backend.app.evaluation.benchmark_runner import capture_hardware_info
 from backend.app.evaluation.diagnostics import analyze_trace_and_pipeline
@@ -20,6 +23,7 @@ from backend.app.evaluation.ingestion import (
     normalize_langsmith_trace,
 )
 from backend.app.evaluation.judges.nli_judge import NLIJudge
+from backend.app.evaluation.judges.llm_judge import LLMJudge
 from backend.app.evaluation.metrics import (
     evaluate_benchmark_attribution,
     evaluate_citation_integrity,
@@ -60,7 +64,8 @@ def redact_sensitive_text(text: str, pii_detector: PiiDetector, secret_detector:
     """Redact PII entities and credentials before persisting findings or failure summaries."""
     if not text:
         return ""
-    cached = _REDACTION_CACHE.get(text)
+    cache_key = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+    cached = _REDACTION_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
@@ -82,7 +87,7 @@ def redact_sensitive_text(text: str, pii_detector: PiiDetector, secret_detector:
         out = "".join(chars)
 
     if len(_REDACTION_CACHE) < 4096:
-        _REDACTION_CACHE[text] = out
+        _REDACTION_CACHE[cache_key] = out
     return out
 
 
@@ -92,11 +97,24 @@ def _redact_findings(
     secret_detector: SecretDetector,
 ) -> list[dict[str, Any]]:
     cleaned: list[dict[str, Any]] = []
+    recommendations = {
+        "method_attribution": "Match the named method to the paper and passage that actually describe it.",
+        "benchmark_validation": "Verify the number, benchmark, baseline, and method against the original result.",
+        "citation_integrity": "Resolve the reference to a unique source and verify that the evidence belongs to it.",
+        "completeness": "Add cited evidence for the missing method and research dimension.",
+        "faithfulness": "Attach a passage that directly supports the claim or revise the claim.",
+        "relevance": "Replace the source with evidence directly relevant to the research question.",
+        "trace_diagnostics": "Inspect the indicated pipeline stage and rerun with corrected inputs or limits.",
+    }
     for item in items:
         copy = dict(item)
-        copy["id"] = str(copy.get("id", ""))[:128]
+        copy["id"] = redact_sensitive_text(str(copy.get("id", "")), pii_detector, secret_detector)[:128]
+        if copy.get("span_id"):
+            copy["span_id"] = redact_sensitive_text(str(copy["span_id"]), pii_detector, secret_detector)
         copy["message"] = redact_sensitive_text(str(copy.get("message", "")), pii_detector, secret_detector)
         copy["json_path"] = redact_sensitive_text(str(copy.get("json_path", "")), pii_detector, secret_detector)
+        copy["recommended_fix"] = recommendations.get(copy.get("category"), "Review the reported field against the source export.")
+        copy["origin"] = "research_pipeline_trace" if copy.get("category") == "trace_diagnostics" else "submitted_report"
         cleaned.append(copy)
     return cleaned
 
@@ -123,7 +141,6 @@ def evaluate_rag_pipeline(
     relevance = evaluate_retrieval_relevance(effective_report)
     attribution = evaluate_method_attribution(effective_report)
     benchmarks = evaluate_benchmark_attribution(effective_report)
-    citations = evaluate_citation_integrity(effective_report)
     completeness = evaluate_completeness(
         effective_report,
         required_dimensions=required_dimensions,
@@ -136,6 +153,7 @@ def evaluate_rag_pipeline(
         attribution_result=attribution,
         relevance_result=relevance,
     )
+    citations = evaluate_citation_integrity(effective_report, faithfulness=faithfulness)
     hallucination = evaluate_report_hallucinations(faithfulness)
 
     table_blob = " ".join(
@@ -143,7 +161,7 @@ def evaluate_rag_pipeline(
     )
     correctness = evaluate_report_correctness(
         report_question=effective_report.question,
-        table_text=table_blob or effective_report.report_text,
+        table_text=effective_report.report_text or table_blob,
         claims_supported_ratio=citations["claim_support_rate"],
         attribution_accuracy=attribution["attribution_accuracy"],
         benchmark_accuracy=benchmarks["score"],
@@ -206,12 +224,12 @@ def evaluate_rag_pipeline(
             "issues": sum(1 for f in all_findings if f["category"] == "completeness"),
         },
         "relevance": {
-            "score_pct": round(relevance["score"] * 100, 1),
+            "score_pct": round(relevance["score"] * 100, 1) if relevance["score"] is not None else None,
             "weight": LEGACY_REPORT_WEIGHTS["relevance"],
             "issues": sum(1 for f in all_findings if f["category"] == "relevance"),
         },
         "citation_integrity": {
-            "score_pct": round(citations["score"] * 100, 1),
+            "score_pct": round(citations["score"] * 100, 1) if citations["score"] is not None else None,
             "weight": LEGACY_REPORT_WEIGHTS["citation_integrity"],
             "issues": sum(1 for f in all_findings if f["category"] == "citation_integrity"),
         },
@@ -240,6 +258,7 @@ def evaluate_rag_pipeline(
     redacted_claims = [
         {
             **j,
+            "claim_id": redact_sensitive_text(str(j.get("claim_id") or ""), pii_detector, secret_detector),
             "citation_id": redact_sensitive_text(str(j.get("citation_id") or ""), pii_detector, secret_detector),
             "claim_text": redact_sensitive_text(j["claim_text"], pii_detector, secret_detector),
             "evidence_text": redact_sensitive_text(j["evidence_text"], pii_detector, secret_detector)[:360],
@@ -293,24 +312,25 @@ def evaluate_rag_pipeline(
         "upstream_model_score_pct": effective_report.overall_model_score,
         "research_confidence": str(effective_report.research_confidence or effective_report.audit.confidence or "UNKNOWN"),
         "weights": RAG_WEIGHTS,
-        "retrieval_relevance_pct": round(relevance["score"] * 100, 1),
+        "measured_weight": agg["measured_weight"],
+        "retrieval_relevance_pct": round(relevance["score"] * 100, 1) if relevance["score"] is not None else None,
         "context_precision_pct": round(relevance["context_precision"] * 100, 1)
         if relevance["context_precision"] is not None
         else None,
         "context_recall_pct": round(relevance["context_recall"] * 100, 1)
         if relevance["context_recall"] is not None
         else None,
-        "answer_correctness_pct": round(correctness["score"] * 100, 1),
+        "answer_correctness_pct": round(correctness["score"] * 100, 1) if correctness["score"] is not None else None,
         "completeness_pct": round(completeness["score"] * 100, 1),
         "groundedness_pct": round(faithfulness["score"] * 100, 1) if faithfulness["score"] is not None else None,
         "hallucination_resistance_pct": round(hallucination["score"] * 100, 1)
         if hallucination["score"] is not None
         else None,
-        "citation_resolution_rate_pct": round(citations["citation_resolution_rate"] * 100, 1),
-        "claim_support_rate_pct": round(citations["claim_support_rate"] * 100, 1),
-        "attribution_accuracy_pct": round(attribution["attribution_accuracy"] * 100, 1),
+        "citation_resolution_rate_pct": round(citations["citation_resolution_rate"] * 100, 1) if citations["citation_resolution_rate"] is not None else None,
+        "claim_support_rate_pct": round(citations["claim_support_rate"] * 100, 1) if citations["claim_support_rate"] is not None else None,
+        "attribution_accuracy_pct": round(attribution["attribution_accuracy"] * 100, 1) if attribution["attribution_accuracy"] is not None else None,
         "evidence_coverage_pct": round(citations["evidence_coverage"] * 100, 1),
-        "benchmark_accuracy_pct": round(benchmarks["score"] * 100, 1),
+        "benchmark_accuracy_pct": round(benchmarks["score"] * 100, 1) if benchmarks["score"] is not None else None,
         "claim_verdict_counts": faithfulness["verdict_counts"],
         "coverage_matrix": redacted_matrix,
         "claim_judgments": redacted_claims,
@@ -323,11 +343,11 @@ def evaluate_rag_pipeline(
         "grader_version": RAG_EVALUATOR_VERSION,
         "mode": "rag_pipeline",
         "investigation_id": redact_sensitive_text(effective_report.investigation_id, pii_detector, secret_detector),
-        "report_status": effective_report.status,
+        "report_status": redact_sensitive_text(effective_report.status, pii_detector, secret_detector),
         "report_hash": report_hash,
         "question": clean_question,
-        "writer_model": manifest.get("writer_model") or manifest.get("source_model"),
-        "auditor_model": manifest.get("auditor_model"),
+        "writer_model": redact_sensitive_text(str(manifest.get("writer_model") or manifest.get("source_model") or ""), pii_detector, secret_detector) or None,
+        "auditor_model": redact_sensitive_text(str(manifest.get("auditor_model") or ""), pii_detector, secret_detector) or None,
         "overall_score_pct": agg["overall_score_pct"],
         "grade": agg["grade"],
         "paper_count": len(effective_report.papers),
@@ -350,11 +370,11 @@ def evaluate_rag_pipeline(
         "rag_quality": rag_quality,
         "trace_diagnostics": {
             "trace_present": trace_diag["trace_present"],
-            "trace_id": trace_diag["trace_id"],
+            "trace_id": redact_sensitive_text(str(trace_diag["trace_id"] or ""), pii_detector, secret_detector) or None,
             "rate_limited_requests": trace_diag["rate_limited_requests"],
             "total_retrieval_requests": trace_diag["total_retrieval_requests"],
             "rate_limit_ratio": trace_diag["rate_limit_ratio"],
-            "retries": trace_diag["retries"],
+            "retries": {**trace_diag["retries"], "findings": _redact_findings(trace_diag["retries"]["findings"], pii_detector, secret_detector)},
             "findings": _redact_findings(trace_diag["findings"], pii_detector, secret_detector),
         },
         "system_performance": perf_summary,
@@ -373,6 +393,7 @@ def execute_rag_pipeline_run(
     required_dimensions: list[str] | None = None,
     reference_answer: str | None = None,
     expected_topics: list[str] | None = None,
+    semantic_judge: bool = False,
 ) -> None:
     with session_factory() as db:
         repo = EvaluationRepository(db)
@@ -387,6 +408,12 @@ def execute_rag_pipeline_run(
                 reference_answer=reference_answer,
                 expected_topics=expected_topics,
             )
+            if semantic_judge:
+                try:
+                    metrics["semantic_review"] = asyncio.run(_review_answer_relevance(report, expected_question))
+                except Exception as exc:
+                    logger.warning("Advisory semantic review unavailable (%s)", type(exc).__name__)
+                    metrics["semantic_review"] = {"status": "NOT_MEASURED", "reason": "Advisory review unavailable."}
             repo.save_run_results(
                 run_id=run_id,
                 status="COMPLETED",
@@ -415,10 +442,35 @@ def execute_rag_pipeline_run(
             )
 
 
+async def _review_answer_relevance(report: NormalizedResearchReport, expected_question: str | None) -> dict[str, Any]:
+    settings = get_settings()
+    if settings.llm_provider == "mock":
+        return {"status": "NOT_MEASURED", "reason": "No semantic judge provider configured."}
+    answer = report.report_text or "\n".join(c.text for c in report.claims)
+    if not answer or not (expected_question or report.question):
+        return {"status": "NOT_MEASURED", "reason": "A question and answer excerpt are required."}
+    pii, secrets = _get_detectors()
+    judge = LLMJudge(settings=settings)
+    result = await judge.judge_structured(
+        task_name="report_relevance",
+        instruction="Assess how directly the excerpt addresses the question. Select one level: low, partial, or high.",
+        untrusted_payload={
+            "question": redact_sensitive_text(expected_question or report.question, pii, secrets)[:4000],
+            "answer_excerpt": redact_sensitive_text(answer, pii, secrets)[:6000],
+        },
+        schema={"type": "object", "required": ["relevance"], "additionalProperties": False,
+                "properties": {"relevance": {"type": "string", "enum": ["low", "partial", "high"]}}},
+        fallback_result={},
+    )
+    return {"status": "ADVISORY" if result else "NOT_MEASURED", **result, "performance": judge.stats()}
+
+
 def parse_rag_inputs(
     report_payload: dict[str, Any] | str,
     trace_payload: dict[str, Any] | list[Any] | str | None = None,
 ) -> tuple[NormalizedResearchReport, str, NormalizedTrace | None]:
     report, report_hash = load_and_normalize_report(report_payload)
     trace = normalize_langsmith_trace(trace_payload) if trace_payload is not None else None
+    if trace and trace.investigation_id and report.investigation_id not in {"", "unknown", trace.investigation_id}:
+        raise ValueError("The trace investigation ID does not match the report investigation ID.")
     return report, report_hash, trace

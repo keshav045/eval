@@ -64,7 +64,7 @@ def compute_evaluator_reliability(
     total = len(labeled_outcomes)
     precision = round(tp / (tp + fp), 4) if (tp + fp) else 0.0
     recall = round(tp / (tp + fn), 4) if (tp + fn) else 0.0
-    f1 = round((2 * precision * recall) / (precision + recall), 4) if (precision + recall) else 0.0
+    f1 = round(2 * tp / (2 * tp + fp + fn), 4) if (2 * tp + fp + fn) else 0.0
     fpr = round(fp / (fp + tn), 4) if (fp + tn) else 0.0
     fnr = round(fn / (fn + tp), 4) if (fn + tp) else 0.0
     agreement = round((tp + tn) / total, 4) if total else 0.0
@@ -106,7 +106,7 @@ def aggregate_rag_pipeline_scores(
     trace_diag: dict[str, Any],
 ) -> dict[str, Any]:
     """Assemble transparent RAG Quality, System Performance, and legacy compatibility views."""
-    faith_score = faithfulness["score"] if faithfulness["score"] is not None else citations["claim_support_rate"]
+    faith_score = faithfulness["score"]
     bench_score = benchmarks["score"]
 
     score_map = {
@@ -119,7 +119,8 @@ def aggregate_rag_pipeline_scores(
         "output_hygiene": consistency["output_hygiene_score"],
         "consistency": consistency["consistency_score"],
     }
-    overall_pct = round(sum(score_map[k] * RAG_WEIGHTS[k] for k in RAG_WEIGHTS) * 100, 1)
+    measured_weight = sum(RAG_WEIGHTS[k] for k, score in score_map.items() if score is not None)
+    overall_pct = round(sum(score * RAG_WEIGHTS[k] for k, score in score_map.items() if score is not None) / measured_weight * 100, 1)
 
     structural_defects = (
         [f for f in relevance["findings"] if f.get("defect_kind") == "structural_defect"]
@@ -158,7 +159,7 @@ def aggregate_rag_pipeline_scores(
             grade = "FAILED" if overall_pct < 55.0 else "CRITICAL_ISSUES"
         else:
             grade = "DEGRADED"
-    elif overall_pct >= 85.0 and not has_degradation and not structural_defects:
+    elif overall_pct >= 85.0 and measured_weight >= 0.99 and not has_degradation and not structural_defects:
         grade = "PASS"
     elif overall_pct >= 70.0 and not has_degradation:
         grade = "NEEDS_REVIEW"
@@ -170,7 +171,7 @@ def aggregate_rag_pipeline_scores(
     provenance = {
         "retrieval_relevance": build_metric_provenance(
             "retrieval_relevance",
-            score_pct=round(relevance["score"] * 100, 1),
+            score_pct=round(relevance["score"] * 100, 1) if relevance["score"] is not None else None,
             numerator=relevance["relevant_items"],
             denominator=relevance["assessed_items"],
             evidence_ids=[p.paper_id for p in report.papers[:8]],
@@ -178,18 +179,20 @@ def aggregate_rag_pipeline_scores(
         "context_precision": build_metric_provenance(
             "context_precision",
             score_pct=round(relevance["context_precision"] * 100, 1) if relevance["context_precision"] is not None else None,
-            sample_count=len(report.papers) if relevance["context_precision"] is not None else 0,
+            numerator=relevance["context_true_positives"] if relevance["context_precision"] is not None else None,
+            denominator=relevance["context_precision_denominator"],
             status="SCORED" if relevance["context_precision"] is not None else "NOT_MEASURED",
         ),
         "context_recall": build_metric_provenance(
             "context_recall",
             score_pct=round(relevance["context_recall"] * 100, 1) if relevance["context_recall"] is not None else None,
-            sample_count=len(report.gold_relevant_ids) if relevance["context_recall"] is not None else 0,
+            numerator=relevance["context_true_positives"] if relevance["context_recall"] is not None else None,
+            denominator=relevance["context_recall_denominator"],
             status="SCORED" if relevance["context_recall"] is not None else "NOT_MEASURED",
         ),
         "correctness": build_metric_provenance(
             "correctness",
-            score_pct=round(correctness["score"] * 100, 1),
+            score_pct=round(correctness["score"] * 100, 1) if correctness["score"] is not None else None,
             sample_count=len(report.claims) or len(report.comparison_table),
             evidence_ids=ev_ids,
         ),
@@ -210,25 +213,25 @@ def aggregate_rag_pipeline_scores(
         "hallucination_resistance": build_metric_provenance(
             "hallucination_resistance",
             score_pct=round(hallucination["score"] * 100, 1) if hallucination["score"] is not None else None,
-            numerator=faithfulness["total_claims"] - hallucination["contradiction_count"],
+            numerator=faithfulness["total_claims"] - hallucination["contradiction_count"] - 0.5 * hallucination["insufficient_evidence_count"],
             denominator=faithfulness["total_claims"],
             evidence_ids=ev_ids,
         ),
         "citation_resolution_rate": build_metric_provenance(
             "citation_resolution_rate",
-            score_pct=round(citations["citation_resolution_rate"] * 100, 1),
+            score_pct=round(citations["citation_resolution_rate"] * 100, 1) if citations["citation_resolution_rate"] is not None else None,
             numerator=citations["citation_resolution_numerator"],
             denominator=citations["citation_resolution_denominator"],
         ),
         "claim_support_rate": build_metric_provenance(
             "claim_support_rate",
-            score_pct=round(citations["claim_support_rate"] * 100, 1),
+            score_pct=round(citations["claim_support_rate"] * 100, 1) if citations["claim_support_rate"] is not None else None,
             numerator=citations["claim_support_numerator"],
             denominator=citations["claim_support_denominator"],
         ),
         "attribution_accuracy": build_metric_provenance(
             "attribution_accuracy",
-            score_pct=round(attribution["attribution_accuracy"] * 100, 1),
+            score_pct=round(attribution["attribution_accuracy"] * 100, 1) if attribution["attribution_accuracy"] is not None else None,
             numerator=attribution["correctly_attributed_claims"],
             denominator=attribution["checked_claims"] or None,
             sample_count=attribution["checked_claims"] + len(report.comparison_table),
@@ -240,7 +243,7 @@ def aggregate_rag_pipeline_scores(
         ),
         "benchmark_validation": build_metric_provenance(
             "benchmark_validation",
-            score_pct=round(benchmarks["score"] * 100, 1),
+            score_pct=round(benchmarks["score"] * 100, 1) if benchmarks["score"] is not None else None,
             numerator=benchmarks["verified_benchmarks"],
             denominator=benchmarks["total_benchmarks"],
         ),
@@ -259,6 +262,7 @@ def aggregate_rag_pipeline_scores(
 
     return {
         "overall_score_pct": overall_pct,
+        "measured_weight": round(measured_weight, 4),
         "grade": grade,
         "structural_defects": structural_defects,
         "quality_warnings": quality_warnings,
