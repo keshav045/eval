@@ -131,6 +131,20 @@ npm run dev
 ```
 Open `http://localhost:5173`.
 
+### Deploy on Streamlit Community Cloud (`share.streamlit.io`)
+
+GuardAI includes a standalone Streamlit entrypoint ([streamlit_app.py](streamlit_app.py)) with Mode B (RAG Report & LangSmith Trace Audit), Mode A (Overall LLM Scorecard), Golden Reliability Benchmark, and Security/PII Playground:
+
+```powershell
+# Run locally on port 8501
+streamlit run streamlit_app.py
+```
+
+To deploy to **Streamlit Community Cloud** from `https://github.com/keshav045/eval`:
+1. In Streamlit Cloud -> **New app**, choose repository `keshav045/eval`, branch `main`, and Main file path `streamlit_app.py`.
+2. In **Advanced settings**, choose Python `3.11`.
+3. Paste your keys into **App settings -> Secrets** using [.streamlit/secrets.toml.example](.streamlit/secrets.toml.example) (`LLM_PROVIDER = "groq"`, `GROQ_API_KEY = "..."`, `GROQ_MODEL = "openai/gpt-oss-20b"`). Never commit `.streamlit/secrets.toml` or `.env`.
+
 ### Integration Deployment (Docker Compose + PostgreSQL + Redis)
 ```powershell
 docker compose up --build
