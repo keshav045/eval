@@ -48,6 +48,8 @@ class GuardAIClient:
         text: str,
         policy_id: str | None = None,
         expected_json_schema: dict[str, Any] | None = None,
+        *,
+        evidence: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         resp = self._client.post(
             "/v1/scan/output",
@@ -55,6 +57,7 @@ class GuardAIClient:
                 "text": text,
                 "policy_id": policy_id,
                 "expected_json_schema": expected_json_schema,
+                "evidence": evidence or {},
             },
         )
         resp.raise_for_status()
@@ -306,6 +309,26 @@ class AsyncGuardAIClient:
         resp = await self._client.post(
             "/v1/scan/input",
             json={"text": text, "context_type": context_type, "policy_id": policy_id},
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    async def scan_output(
+        self,
+        text: str,
+        policy_id: str | None = None,
+        expected_json_schema: dict[str, Any] | None = None,
+        *,
+        evidence: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        resp = await self._client.post(
+            "/v1/scan/output",
+            json={
+                "text": text,
+                "policy_id": policy_id,
+                "expected_json_schema": expected_json_schema,
+                "evidence": evidence or {},
+            },
         )
         resp.raise_for_status()
         return resp.json()

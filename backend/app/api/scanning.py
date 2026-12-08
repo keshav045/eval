@@ -173,7 +173,7 @@ async def scan_output(
         findings=result.findings,
         sanitized_text=result.sanitized_text,
         schema_valid=result.schema_valid,
-        reason_codes=reason_codes,
+        reason_codes=result.decision.reasons,
         policy_version=result.decision.policy_version,
         latency_ms=round(total_ms, 2),
     )

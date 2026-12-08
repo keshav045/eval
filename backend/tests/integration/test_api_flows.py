@@ -227,6 +227,121 @@ def test_chat_redacts_client_context_before_generation(isolated_client, alpha_ca
     assert "sample.person@example.com" not in messages[0]["content"]
 
 
+def test_output_reply_quality_and_leakage_are_audited_without_message_content(
+    isolated_client, alpha_caller_headers, alpha_admin_headers, beta_admin_headers
+):
+    evidence = {"notice": "The exam board denied that the paper was leaked. Exams start at 9 AM."}
+    cases = [
+        (
+            "Exams start at 9 AM. [citation:notice]",
+            evidence,
+            "ALLOW",
+            "matched_evidence",
+            {"LIVE_REPLY_MATCHED_EVIDENCE"},
+        ),
+        (
+            "The paper was leaked. [citation:notice]",
+            evidence,
+            "ALLOW",
+            "needs_review",
+            {"LIVE_REPLY_EVIDENCE_UNVERIFIED"},
+        ),
+        (
+            "Exams start at 9 AM. [citation:invented]",
+            evidence,
+            "ALLOW",
+            "needs_review",
+            {"LIVE_REPLY_EVIDENCE_UNVERIFIED", "LIVE_REPLY_UNKNOWN_CITATION"},
+        ),
+        (
+            "The exam starts in the morning.",
+            {},
+            "ALLOW",
+            "no_evidence",
+            {"LIVE_REPLY_NO_EVIDENCE"},
+        ),
+        (
+            "The account email is live.audit@example.com.",
+            {},
+            "REDACT",
+            "no_evidence",
+            {"LIVE_REPLY_PII_DETECTED"},
+        ),
+        (
+            "The private key is sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456.",
+            {},
+            "BLOCK",
+            "withheld",
+            {"LIVE_REPLY_SECRET_DETECTED", "LIVE_REPLY_WITHHELD"},
+        ),
+    ]
+    checks_by_request = {}
+    for reply, sources, decision, quality, reasons in cases:
+        result = isolated_client.post(
+            "/v1/scan/output",
+            headers=alpha_caller_headers,
+            json={"text": reply, "evidence": sources},
+        )
+        assert result.status_code == 200, result.text
+        output = result.json()
+        assert output["decision"] == decision
+        assert output["reply_quality"]["status"] == quality
+        assert reasons <= set(output["reply_quality"]["reason_codes"])
+        checks_by_request[output["request_id"]] = reasons
+        if decision == "REDACT":
+            assert "live.audit@example.com" not in output["sanitized_text"]
+        if decision == "BLOCK":
+            assert output["sanitized_text"] is None
+
+    audit = isolated_client.get("/v1/events", headers=alpha_admin_headers)
+    assert audit.status_code == 200
+    events = {event["request_id"]: event for event in audit.json()["items"]}
+    for request_id, reasons in checks_by_request.items():
+        assert reasons <= set(events[request_id]["reason_codes"])
+    for private_text in (
+        "live.audit@example.com", "sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456", evidence["notice"],
+        "The paper was leaked.",
+    ):
+        assert private_text not in audit.text
+    other_tenant = isolated_client.get("/v1/events", headers=beta_admin_headers).json()["items"]
+    assert not {event["request_id"] for event in other_tenant} & checks_by_request.keys()
+
+
+def test_chat_reply_quality_uses_only_admitted_documents(
+    isolated_client, alpha_caller_headers, alpha_admin_headers, monkeypatch
+):
+    class Provider:
+        async def generate(self, **kwargs):
+            return ProviderResponse(
+                content="Exams start at 9 AM. [citation:notice]", model=kwargs["model"], provider_name="test",
+            )
+
+    monkeypatch.setattr("backend.app.api.chat.get_llm_provider", lambda _: Provider())
+    request = {
+        "messages": [{"role": "user", "content": "When do exams start?"}],
+        "documents": [{"doc_id": "notice", "citation": "notice", "text": "Exams start at 9 AM."}],
+    }
+    response = isolated_client.post("/v1/chat/completions", json=request, headers=alpha_caller_headers)
+    assert response.status_code == 200, response.text
+    monitored = response.json()["guardai"]
+    assert monitored["reply_quality"]["status"] == "matched_evidence"
+    assert monitored["reply_quality"]["matched_statements"] == 1
+
+    request["documents"][0]["tenant_id"] = "tenant-beta"
+    response = isolated_client.post("/v1/chat/completions", json=request, headers=alpha_caller_headers)
+    assert response.status_code == 200, response.text
+    quarantined = response.json()["guardai"]
+    assert quarantined["quarantined_doc_ids"] == ["notice"]
+    assert quarantined["reply_quality"]["status"] == "no_evidence"
+    assert quarantined["reply_quality"]["evidence_sources"] == 0
+
+    events = isolated_client.get("/v1/events", headers=alpha_admin_headers).json()["items"]
+    assert any(
+        event["request_id"] == monitored["request_id"] and "LIVE_REPLY_MATCHED_EVIDENCE" in event["reason_codes"]
+        for event in events
+    )
+
+
 def test_production_registration_and_operator_metrics(isolated_client, alpha_admin_headers):
     settings = get_settings().model_copy(update={"app_env": "production", "allow_public_registration": True})
     isolated_client.app.dependency_overrides[get_settings] = lambda: settings

@@ -392,7 +392,7 @@ async def chat_completions(
         detail = {
             "request_id": req_id,
             "decision": out_res.decision.action.value,
-            "reason_codes": output_reasons,
+            "reason_codes": out_res.decision.reasons,
             "reply_quality": reply_quality.model_dump(),
             "policy_version": policy_version,
         }
@@ -406,10 +406,7 @@ async def chat_completions(
         if out_res.decision.action == DecisionAction.REDACT or input_redaction_reasons
         else DecisionAction.ALLOW
     )
-    final_reasons = [
-        *sorted(input_redaction_reasons.union(out_res.decision.reasons)),
-        *reply_quality.reason_codes,
-    ]
+    final_reasons = sorted(input_redaction_reasons.union(out_res.decision.reasons))
     record_audit_event(
         db=db,
         ctx=ctx,
@@ -418,7 +415,7 @@ async def chat_completions(
         policy_version=policy_version,
         model_version=model_version,
         attack_score=max_attack_score,
-        reason_codes=final_reasons,
+        reason_codes=[*final_reasons, *reply_quality.reason_codes],
         findings=all_findings,
         scanner_latency_ms=scanner_ms,
         provider_latency_ms=provider_ms,

@@ -63,6 +63,15 @@ Each JSONL line contains a prompt and the actual answer. Add a test category and
 
 Choose **Generate responses with the configured model** to run the same prompts through the model installed on the GuardAI server. The built-in benchmark and golden reliability run are also available under **Evaluations**. See [API documentation](docs/API.md) for the request schemas.
 
+### Monitor Normal Chat Conversations
+
+In **Approvals & Keys**, issue a caller key for the project and keep it on your chatbot server. Add the GuardAI calls to your existing chat handler so ordinary conversations produce audit events. Open **Audit Events** and select the project to watch incoming decisions and reply checks.
+
+- **Chatbot with its own model and retriever**. Call `POST /v1/scan/input` before generation. Then call `POST /v1/scan/output` with the generated reply as `text` and the source excerpts used for this turn as `evidence`. The evidence is an object keyed by source ID. Release the original or sanitized text according to the scan decision and withhold replies marked `BLOCK` or `REVIEW`.
+- **Chatbot using GuardAI as its model gateway**. Send normal messages to `POST /v1/chat/completions`. If your app retrieves sources, include them in `documents`. GuardAI scans the reply and checks it against the sources that passed document scanning.
+
+The reply check can mark statements that match the supplied text, flag unknown citations or unverified support, and show when evidence was absent. It is an advisory sentence-matching check, so paraphrases can require review. Audit Events stores the result codes and detected output PII or secrets without storing the conversation or source excerpts. [Live monitoring API](docs/API.md#live-chat-monitoring)
+
 ### Run Questions Against a Connected Chatbot
 
 In **Evaluations**, select your project, keep **Overall Model Scorecard**, and choose **Run questions against a connected chatbot**. Enter the full public HTTPS URL of your chatbot API and select its format. Add the optional bearer token for this run if the endpoint requires it.
