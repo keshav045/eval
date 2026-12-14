@@ -191,7 +191,7 @@ streamlit run streamlit_app.py
 #### How External Apps Work With Streamlit Community Cloud
 Streamlit Community Cloud only runs `streamlit_app.py` behind Streamlit's UI proxy—it does **not** expose custom FastAPI POST endpoints (`POST /v1/traces`, `/v1/chat/completions`) and its local SQLite disk is ephemeral. To inspect live traces from external apps on Streamlit Cloud:
 
-1. **Run a reachable FastAPI ingest API:** deploy `backend.app.main:app` / `backend.app.render:app` with PostgreSQL (for example using [render.yaml](render.yaml) / [Dockerfile.render](Dockerfile.render), Cloud Run, Railway, or a temporary HTTPS tunnel to local `:8000` during testing).
+1. **Run a reachable FastAPI ingest API:** deploy `backend.app.main:app` with PostgreSQL (for example using [Dockerfile](Dockerfile) / [docker-compose.production.yml](docker-compose.production.yml), Cloud Run, Railway, or a temporary HTTPS tunnel to local `:8000` during testing).
 2. **Deploy the Streamlit UI:** in Streamlit Community Cloud -> **New app**, choose repository `keshav045/eval`, branch `main`, Main file path `streamlit_app.py`, and Python `3.11`.
 3. **Configure Secrets (`App settings -> Secrets`):** use [.streamlit/secrets.toml.example](.streamlit/secrets.toml.example):
    - Set `GUARDAI_API_URL = "https://<your-api-host>"` and `GUARDAI_API_KEY = "<workspace-admin-or-read-key>"` so Streamlit automatically opens in **Remote FastAPI Backend** mode and shows live traces, events, and evaluations sent to your API.

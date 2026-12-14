@@ -587,7 +587,7 @@ def main() -> None:
         with st.expander("How External Apps Send Traces to GuardAI + Streamlit Community Cloud"):
             st.markdown(
                 "1. **Streamlit Community Cloud hosts only the dashboard UI** (`*.streamlit.app`) — it cannot receive external `POST /v1/traces` HTTP calls directly.\n"
-                "2. Run the GuardAI FastAPI backend (`uvicorn backend.app.main:app` or `Dockerfile.render` / `render.yaml`) on a reachable HTTPS URL, then configure `GUARDAI_API_URL` and `GUARDAI_API_KEY` in **Streamlit Cloud → App Settings → Secrets** (or share PostgreSQL via `DATABASE_URL`).\n"
+                "2. Run the GuardAI FastAPI backend (`uvicorn backend.app.main:app` or `Dockerfile` / `docker-compose.production.yml`) on a reachable HTTPS URL, then configure `GUARDAI_API_URL` and `GUARDAI_API_KEY` in **Streamlit Cloud → App Settings → Secrets** (or share PostgreSQL via `DATABASE_URL`).\n"
                 "3. In your external project `.env`, set `GUARDAI_BASE_URL=<your-reachable-api-url>` and `GUARDAI_API_KEY=<project-caller-key>`, then instrument stages with `GuardAIClient.from_env()`:"
             )
             st.code(
