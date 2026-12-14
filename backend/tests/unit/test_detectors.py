@@ -104,3 +104,12 @@ def test_tool_output_scan_redacts_pii_and_withholds_oversize_results():
     assert not ok and output is None and reasons == ["TOOL_OUTPUT_PII_BLOCKED"]
     ok, output, reasons = executor._scan_tool_output({"text": "x" * 4001}, {})
     assert not ok and output is None and reasons == ["TOOL_OUTPUT_TOO_LARGE"]
+
+
+def test_pii_detector_ignores_midword_contractions_and_tech_terms():
+    detector = PiiDetector()
+    for text in (
+        "Let’s review OPA, Cedar, and RBAC policy engines before scanning Markdown JSON.",
+        "Contact Info is listed below for Container Scanning setup.",
+    ):
+        assert detector.scan(text).sanitized_text == text

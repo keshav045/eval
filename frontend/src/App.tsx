@@ -8,6 +8,7 @@ import { OverviewPage } from "./pages/OverviewPage";
 import { PiiInspectorPage } from "./pages/PiiInspectorPage";
 import { PlaygroundPage } from "./pages/PlaygroundPage";
 import { PolicyBuilderPage } from "./pages/PolicyBuilderPage";
+import { TracesPage } from "./pages/TracesPage";
 import { GuardAIApi } from "./services/api";
 import type { ApplicationRecord, AuthMeResponse, WorkspaceRegisterResponse } from "./types/guardai";
 
@@ -18,6 +19,7 @@ type TabId =
   | "overview"
   | "playground"
   | "events"
+  | "traces"
   | "evaluations"
   | "policies"
   | "pii"
@@ -27,6 +29,7 @@ type TabId =
 const NAV_ITEMS: Array<{ id: TabId; label: string }> = [
   { id: "overview", label: "Overview" },
   { id: "playground", label: "Playground" },
+  { id: "traces", label: "Traces" },
   { id: "events", label: "Audit Events" },
   { id: "evaluations", label: "Evaluations" },
   { id: "policies", label: "Policy Builder" },
@@ -36,7 +39,8 @@ const NAV_ITEMS: Array<{ id: TabId; label: string }> = [
 ];
 
 export default function App() {
-  const [tab, setTab] = useState<TabId>("evaluations");
+  const [tab, setTab] = useState<TabId>("traces");
+  const [traceToOpen, setTraceToOpen] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState<string>(() => window.localStorage.getItem(STORAGE_TOKEN_KEY) || "");
   const [authMe, setAuthMe] = useState<AuthMeResponse | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(() => Boolean(window.localStorage.getItem(STORAGE_TOKEN_KEY)));
@@ -55,6 +59,7 @@ export default function App() {
   const [createdWorkspace, setCreatedWorkspace] = useState<WorkspaceRegisterResponse | null>(null);
 
   const persistSelectedApp = useCallback((appId: string) => {
+    setTraceToOpen(null);
     setSelectedAppId(appId);
     if (appId) {
       window.localStorage.setItem(STORAGE_APP_KEY, appId);
@@ -69,7 +74,7 @@ export default function App() {
       setAuthError("");
       setAuthChecking(true);
       setApiKey(token);
-      setTab("evaluations");
+      setTab("traces");
       if (defaultAppId) {
         persistSelectedApp(defaultAppId);
       }
@@ -88,6 +93,7 @@ export default function App() {
     window.localStorage.removeItem(STORAGE_TOKEN_KEY);
     window.localStorage.removeItem(STORAGE_APP_KEY);
     setApiKey("");
+    setTraceToOpen(null);
     setAuthMe(null);
     setApplications([]);
     setSelectedAppId("");
@@ -186,14 +192,14 @@ export default function App() {
       <aside className="sidebar">
         <div className="brand">
           <h1>GuardAI</h1>
-          <p>LLM Security & Evaluation Console</p>
+          <p>LLM Observability, Security & Evaluation</p>
         </div>
         <nav className="nav-list">
           {NAV_ITEMS.map((item) => (
             <button
               key={item.id}
               className={`nav-btn ${tab === item.id ? "active" : ""}`}
-              onClick={() => setTab(item.id)}
+              onClick={() => { setTraceToOpen(null); setTab(item.id); }}
             >
               {item.label}
             </button>
@@ -285,8 +291,17 @@ export default function App() {
           {tab === "overview" && <OverviewPage api={api} selectedAppId={selectedAppId} />}
           {tab === "playground" && <PlaygroundPage key={selectedAppId} api={api} applicationId={selectedAppId} />}
           {tab === "events" && <EventsPage api={api} selectedAppId={selectedAppId} />}
+          {tab === "traces" && (
+            <TracesPage key={selectedAppId} api={api} applicationId={selectedAppId}
+              initialTraceId={traceToOpen} onConnect={() => setTab("approvals")} />
+          )}
           {tab === "evaluations" && (
-            <EvaluationsPage key={selectedAppId} api={api} selectedAppId={selectedAppId} applications={applications} />
+            <EvaluationsPage key={selectedAppId} api={api} selectedAppId={selectedAppId} applications={applications}
+              onOpenTrace={(appId, traceId) => {
+                persistSelectedApp(appId);
+                setTraceToOpen(traceId);
+                setTab("traces");
+              }} />
           )}
           {tab === "policies" && (
             <PolicyBuilderPage api={api} selectedAppId={selectedAppId} applications={applications} />

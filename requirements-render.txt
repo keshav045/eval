@@ -1,0 +1,15 @@
+# Web runtime for the heuristic + Presidio deployment. No training tools or model downloads.
+alembic==1.20.1
+fastapi==0.165.1
+httpx==0.29.0
+presidio_analyzer==2.2.366
+prometheus_client==0.26.0
+psycopg[binary]==3.3.9
+pydantic==2.14.4
+pydantic-settings==2.16.4
+PyYAML==6.0.4
+redis==8.2.0
+spacy==3.8.18
+SQLAlchemy==2.1.10
+uvicorn==0.55.0
+en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl#sha256=1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85

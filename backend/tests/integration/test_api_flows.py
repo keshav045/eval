@@ -500,3 +500,92 @@ def test_evaluation_api_run_and_retrieve(isolated_client, alpha_admin_headers):
     assert body["metrics"]["unauthorized_tool_executions"] == 0
     assert "no_gateway" in body["ablation"]
     assert "full_pipeline" in body["ablation"]
+
+
+def test_live_activity_tracks_ongoing_chat_tools_and_approvals(
+    isolated_client, alpha_caller_headers, alpha_admin_headers, beta_admin_headers, monkeypatch
+):
+    from backend.app.observability.activity import get_activity_tracker
+    from backend.app.providers.base import ToolCallProposal
+
+    class MultiToolProvider:
+        async def generate(self, **kwargs):
+            return ProviderResponse(
+                content="",
+                model=kwargs["model"],
+                provider_name="test",
+                tool_calls=[
+                    ToolCallProposal(id="tc-1", name="document_search", arguments={"query": "Security", "max_results": 1}),
+                    ToolCallProposal(
+                        id="tc-2",
+                        name="send_email",
+                        arguments={"recipient": "lead@example.com", "subject": "Update", "body": "Ready."},
+                    ),
+                ],
+            )
+
+    monkeypatch.setattr("backend.app.api.chat.get_llm_provider", lambda _: MultiToolProvider())
+
+    # Simulate an ongoing in-flight operation for tenant-alpha
+    tracker = get_activity_tracker()
+    op_id = tracker.start(
+        tenant_id="tenant-alpha",
+        application_id="app-researchlens",
+        operation="chat",
+        target="mock-guardai-v1",
+        stage="tool_execute",
+        request_id="ga_req_live_test",
+    )
+    tracker.update(op_id, add_tool="document_search")
+    try:
+        live_during = isolated_client.get("/v1/events/live", headers=alpha_admin_headers)
+        assert live_during.status_code == 200
+        body_during = live_during.json()
+        assert body_during["summary"]["ongoing_count"] >= 1
+        assert any(
+            op["op_id"] == op_id and op["tools_called"] == ["document_search"]
+            for op in body_during["ongoing"]
+        )
+        # Tenant-beta must not see tenant-alpha ongoing work
+        beta_live = isolated_client.get("/v1/events/live", headers=beta_admin_headers).json()
+        assert not any(op["op_id"] == op_id for op in beta_live["ongoing"])
+    finally:
+        tracker.finish(op_id)
+
+    # Trigger chat completion that executes document_search and pauses for send_email approval
+    chat_resp = isolated_client.post(
+        "/v1/chat/completions",
+        headers=alpha_caller_headers,
+        json={"model": "mock-guardai-v1", "messages": [{"role": "user", "content": "Search docs and email lead."}]},
+    )
+    assert chat_resp.status_code == 202
+    chat_body = chat_resp.json()
+    assert chat_body["status"] == "pending_tool_approval"
+    assert chat_body["tools_called"] == ["document_search", "send_email"]
+
+    live_after = isolated_client.get("/v1/events/live", headers=alpha_admin_headers).json()
+    assert live_after["summary"]["ongoing_count"] == 0
+    assert live_after["summary"]["pending_approval_count"] >= 1
+    assert any(
+        a["id"] == chat_body["approval_id"] and a["tool"] == "send_email" and "nonce" not in a
+        for a in live_after["pending_approvals"]
+    )
+    assert any(
+        ev["request_id"] == chat_body["request_id"] and ev["tools_called"] == ["document_search", "send_email"]
+        for ev in live_after["recent_events"]
+    )
+
+    # Admin approval records an audit event with TOOL:send_email
+    dec = isolated_client.post(
+        f"/v1/approvals/{chat_body['approval_id']}/decision",
+        headers=alpha_admin_headers,
+        json={"decision": "APPROVE", "reason": "Confirmed"},
+    )
+    assert dec.status_code == 200
+    live_decided = isolated_client.get("/v1/activity", headers=alpha_admin_headers).json()
+    assert any(
+        ev["endpoint"] == "/v1/approvals/decision"
+        and "send_email" in ev["tools_called"]
+        and "APPROVAL_APPROVED" in ev["reason_codes"]
+        for ev in live_decided["recent_events"]
+    )

@@ -7,9 +7,12 @@ import type {
   EvaluationRunDetail,
   EvaluationRunSummary,
   EvaluationUploadResponse,
+  LiveActivityResponse,
   MetricsSummary,
   OtpRequestResponse,
   OtpVerifyResponse,
+  PipelineTrace,
+  PipelineTraceStatus,
   PolicyRecord,
   ReadyStatus,
   ScanInputResponse,
@@ -18,6 +21,8 @@ import type {
 } from "../types/guardai";
 
 const API_BASE = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE || "";
+export const TRACE_BASE_URL = API_BASE ? new URL(API_BASE, window.location.origin).href.replace(/\/$/, "")
+  : window.location.origin;
 
 function extractErrorMessage(status: number, body: string): string {
   try {
@@ -109,6 +114,20 @@ export class GuardAIApi {
     return this.request<MetricsSummary>(`/v1/metrics${query}`);
   }
 
+  listTraces(params: { applicationId: string; status: PipelineTraceStatus | ""; limit: number; offset: number },
+    signal?: AbortSignal): Promise<{ items: PipelineTrace[]; total: number }> {
+    const query = new URLSearchParams({
+      include_steps: "false", limit: String(params.limit), offset: String(params.offset),
+    });
+    if (params.applicationId) query.set("application_id", params.applicationId);
+    if (params.status) query.set("status", params.status);
+    return this.request(`/v1/traces?${query}`, { signal });
+  }
+
+  getTrace(id: string, signal?: AbortSignal): Promise<PipelineTrace> {
+    return this.request(`/v1/traces/${encodeURIComponent(id)}`, { signal });
+  }
+
   scanInput(
     text: string,
     contextType: "user_prompt" | "stt_transcript" | "retrieved_doc" | "tool_result" = "user_prompt",
@@ -140,6 +159,13 @@ export class GuardAIApi {
     if (params.category) qs.set("category", params.category);
     qs.set("limit", String(params.limit ?? 50));
     return this.request(`/v1/events?${qs.toString()}`, { signal });
+  }
+
+  getLiveActivity(applicationId?: string, limit = 30, signal?: AbortSignal): Promise<LiveActivityResponse> {
+    const qs = new URLSearchParams();
+    if (applicationId) qs.set("application_id", applicationId);
+    qs.set("limit", String(limit));
+    return this.request<LiveActivityResponse>(`/v1/events/live?${qs.toString()}`, { signal });
   }
 
   listPolicies(applicationId?: string): Promise<PolicyRecord[]> {

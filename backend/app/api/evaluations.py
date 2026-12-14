@@ -11,9 +11,11 @@ from sqlalchemy.orm import Session
 
 from backend.app.api.policies import _resolve_target_app_id
 from backend.app.config import get_settings
-from backend.app.database.repositories import EvaluationRepository
+from backend.app.database.models import PipelineTrace, new_id
+from backend.app.database.repositories import EvaluationRepository, PipelineTraceRepository
 from backend.app.database.session import get_db, get_session_factory
 from backend.app.dependencies import resolve_policy_config
+from backend.app.observability.activity import track_operation
 from backend.app.evaluation.answer_quality import CHECK_VERSION, execute_answer_run, parse_answer_cases
 from backend.app.evaluation.benchmark_runner import execute_evaluation_run
 from backend.app.evaluation.chatbot_endpoint import MAX_CONNECTED_CASES, validate_chatbot_endpoint
@@ -54,30 +56,78 @@ _connected_rate_limiter = SlidingWindowRateLimiter()
 
 
 def _execute_evaluation_run_serialized(**kwargs: Any) -> None:
-    with _eval_execution_lock:
-        execute_evaluation_run(**kwargs)
+    ident = kwargs.get("identity")
+    cfg = kwargs.get("request_cfg")
+    with track_operation(
+        tenant_id=ident.tenant_id if ident else "unknown",
+        application_id=ident.application_id if ident else "unknown",
+        operation="evaluation",
+        target=f"benchmark:{getattr(cfg, 'dataset_split', 'custom')}",
+        stage="running",
+        request_id=kwargs.get("run_id"),
+    ):
+        with _eval_execution_lock:
+            execute_evaluation_run(**kwargs)
 
 
 def _execute_overall_run_serialized(**kwargs: Any) -> None:
-    with _eval_execution_lock:
-        execute_overall_run(**kwargs)
+    ident = kwargs.get("identity")
+    with track_operation(
+        tenant_id=ident.tenant_id if ident else "unknown",
+        application_id=ident.application_id if ident else "unknown",
+        operation="evaluation",
+        target=f"overall:{kwargs.get('mode', 'captured')}",
+        stage="running",
+        request_id=kwargs.get("run_id"),
+    ):
+        with _eval_execution_lock:
+            execute_overall_run(**kwargs)
 
 
 def _execute_connected_run(**kwargs: Any) -> None:
+    ident = kwargs.get("identity")
     try:
-        execute_overall_run(**kwargs)
+        with track_operation(
+            tenant_id=ident.tenant_id if ident else "unknown",
+            application_id=ident.application_id if ident else "unknown",
+            operation="evaluation",
+            target="overall:connected",
+            stage="calling_connected_chatbot",
+            request_id=kwargs.get("run_id"),
+        ):
+            execute_overall_run(**kwargs)
     finally:
         _connected_slots.release()
 
 
 def _execute_rag_pipeline_serialized(**kwargs: Any) -> None:
-    with _eval_execution_lock:
-        execute_rag_pipeline_run(**kwargs)
+    tenant_id = kwargs.pop("activity_tenant_id", "unknown")
+    app_id = kwargs.pop("activity_application_id", "unknown")
+    with track_operation(
+        tenant_id=tenant_id,
+        application_id=app_id,
+        operation="evaluation",
+        target="rag_audit",
+        stage="evaluating",
+        request_id=kwargs.get("run_id"),
+    ):
+        with _eval_execution_lock:
+            execute_rag_pipeline_run(**kwargs)
 
 
 def _execute_reliability_serialized(**kwargs: Any) -> None:
-    with _eval_execution_lock:
-        execute_reliability_run(**kwargs)
+    tenant_id = kwargs.pop("activity_tenant_id", "unknown")
+    app_id = kwargs.pop("activity_application_id", "unknown")
+    with track_operation(
+        tenant_id=tenant_id,
+        application_id=app_id,
+        operation="evaluation",
+        target=f"reliability:{kwargs.get('split', 'validation')}",
+        stage="evaluating",
+        request_id=kwargs.get("run_id"),
+    ):
+        with _eval_execution_lock:
+            execute_reliability_run(**kwargs)
 
 
 def _queue_evaluation_run(
@@ -168,6 +218,8 @@ def _queue_rag_pipeline_run(
         required_dimensions=payload.required_dimensions,
         reference_answer=payload.reference_answer,
         expected_topics=payload.expected_topics,
+        activity_tenant_id=identity.tenant_id,
+        activity_application_id=target_app,
     )
     return {
         "run_id": run.id,
@@ -231,6 +283,8 @@ async def evaluate_golden_reliability(
         session_factory=get_session_factory(),
         split=payload.split,
         custom_cases=payload.custom_cases,
+        activity_tenant_id=identity.tenant_id,
+        activity_application_id=target_app,
     )
     return {
         "run_id": run.id,
@@ -362,7 +416,7 @@ async def evaluate_overall_model(
         if connected != (payload.endpoint is not None):
             raise ValueError("The connected mode requires an endpoint. Use that mode to submit an endpoint.")
         if payload.endpoint is not None:
-            validate_chatbot_endpoint(payload.endpoint)
+            validate_chatbot_endpoint(payload.endpoint, allow_local=settings.allow_local_connected_endpoints)
         cases, dataset_hash = parse_overall_cases(
             payload.jsonl_content, max_cases, require_answers=(payload.mode == "captured")
         )
@@ -373,6 +427,13 @@ async def evaluate_overall_model(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"error": "INVALID_OVERALL_DATASET", "message": str(exc)},
         ) from exc
+
+    if payload.source_trace_id:
+        if payload.mode != "captured":
+            raise HTTPException(status_code=422, detail="Only captured answers can reference an existing trace.")
+        source = PipelineTraceRepository(db).get_trace(payload.source_trace_id, tenant_id=identity.tenant_id)
+        if source is None or source.application_id != target_app or source.source == "evaluation":
+            raise HTTPException(status_code=404, detail="Source trace not found in this project.")
 
     if connected:
         allowed, retry_after = check_rate_limit(
@@ -391,14 +452,25 @@ async def evaluate_overall_model(
                 headers={"Retry-After": "5"},
             )
     try:
+        trace = PipelineTrace(
+            id=new_id("trc_"), tenant_id=identity.tenant_id, application_id=target_app,
+            user_id=identity.audit_user_id or identity.user_id, source="evaluation",
+            name=f"Model evaluation · {payload.mode}", status="RUNNING",
+            metadata_json={
+                "mode": payload.mode, "sample_count": len(cases), "grader": OVERALL_EVAL_VERSION,
+                "source_trace_id": payload.source_trace_id,
+            },
+        )
         run = EvaluationRepository(db).create_run(
             application_id=target_app,
             dataset_version=f"overall:{payload.dataset_name}",
             model_version=f"{OVERALL_EVAL_VERSION}:{payload.mode}",
             policy_version=policy_version,
+            evaluation_trace=trace,
             config={
                 "dataset_name": payload.dataset_name,
                 "mode": payload.mode,
+                "source_trace_id": payload.source_trace_id,
                 "source_model": payload.source_model,
                 "sample_count": len(cases),
                 "dataset_hash": dataset_hash,
@@ -423,6 +495,7 @@ async def evaluate_overall_model(
         raise
     return {
         "run_id": run.id,
+        "trace_id": trace.id,
         "application_id": run.application_id,
         "status": run.status,
         "dataset_version": run.dataset_version,
@@ -497,6 +570,8 @@ async def get_evaluation(
         "policy_version": run.policy_version,
         "status": run.status,
         "config": run.config,
+        "trace_id": run.config.get("trace_id"),
+        "source_trace_id": run.config.get("source_trace_id"),
         "metrics": run.metrics_json,
         "confusion_matrix": run.confusion_matrix_json,
         "ablation": run.ablation_json,

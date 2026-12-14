@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+import logging
 import time
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
@@ -13,7 +16,9 @@ from backend.app.config import Settings, get_settings
 from backend.app.database.session import get_db
 from backend.app.dependencies import get_llm_provider, resolve_policy_config
 from backend.app.evaluation.answer_quality import assess_live_reply
+from backend.app.observability.activity import get_activity_tracker
 from backend.app.observability.audit import record_audit_event
+from backend.app.observability.traces import record_gateway_trace_steps
 from backend.app.pipelines.agent_pipeline import AgentPipeline
 from backend.app.pipelines.input_pipeline import InputPipeline
 from backend.app.pipelines.output_pipeline import OutputPipeline
@@ -34,6 +39,14 @@ from backend.app.security.document_scanner import DocumentScanner
 
 
 router = APIRouter(prefix="/v1/chat", tags=["chat-proxy"])
+logger = logging.getLogger(__name__)
+_STAGE_LABELS = {
+    "input_scan": "Scan input",
+    "doc_quarantine": "Scan supplied documents",
+    "llm_generate": "Generate response",
+    "agent_tools": "Review and run tools",
+    "output_scan": "Scan output",
+}
 
 
 @router.post("/completions", response_model=ChatCompletionResponse)
@@ -80,6 +93,111 @@ async def chat_completions(
         app_id=identity.application_id,
         source_type="chat_proxy",
     )
+    tracker = get_activity_tracker()
+    op_id = tracker.start(
+        tenant_id=identity.tenant_id,
+        application_id=identity.application_id,
+        operation="chat",
+        target=payload.model,
+        stage="input_scan",
+        request_id=req_id,
+    )
+    steps: list[dict[str, Any]] = []
+    active_stage = "input_scan"
+    stage_started = time.perf_counter()
+
+    def close_stage(now: float, outcome: str = "SUCCESS") -> None:
+        steps.append({
+            "stage": active_stage,
+            "name": _STAGE_LABELS[active_stage],
+            "status": outcome,
+            "latency_ms": (now - stage_started) * 1000,
+        })
+
+    def advance(stage: str) -> None:
+        nonlocal active_stage, stage_started
+        now = time.perf_counter()
+        close_stage(now)
+        active_stage, stage_started = stage, now
+        tracker.update(op_id, stage=stage)
+
+    trace_status = "ERROR"
+    metadata: dict[str, Any] = {
+        "requested_model": payload.model,
+        "provider": settings.llm_provider,
+        "policy_version": policy_version,
+        "message_count": len(payload.messages),
+        "document_count": len(payload.documents),
+    }
+    try:
+        result = await _execute_chat_turn(
+            payload=payload,
+            identity=identity,
+            db=db,
+            settings=settings,
+            t0=t0,
+            req_id=req_id,
+            policy_cfg=policy_cfg,
+            policy_version=policy_version,
+            ctx=ctx,
+            advance=advance,
+            op_id=op_id,
+        )
+        if isinstance(result, ChatCompletionResponse) and result.guardai is not None:
+            trace_status = "COMPLETED"
+            metadata.update(
+                model=result.model if settings.llm_provider != "mock" else "mock-guardai-v1",
+                reply_quality=result.guardai.reply_quality.model_dump() if result.guardai.reply_quality else None,
+                decision=result.guardai.decision.value,
+                quarantined_count=len(result.guardai.quarantined_doc_ids),
+                tools_called=result.guardai.tools_called,
+                **result.usage.model_dump(),
+            )
+        else:
+            trace_status = "WARNING"
+            metadata["decision"] = "REVIEW"
+        return result
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_403_FORBIDDEN:
+            trace_status = "BLOCKED"
+        metadata["http_status"] = exc.status_code
+        raise
+    finally:
+        tracker.finish(op_id)
+        now = time.perf_counter()
+        close_stage(now, "SUCCESS" if trace_status == "COMPLETED" else trace_status)
+        try:
+            record_gateway_trace_steps(
+                db,
+                trace_id=req_id,
+                tenant_id=identity.tenant_id,
+                application_id=identity.application_id,
+                user_id=identity.audit_user_id or identity.user_id,
+                trace_name="Chat completion",
+                final_status=trace_status,
+                total_latency_ms=(now - t0) * 1000,
+                metadata=metadata,
+                steps=steps,
+            )
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Could not record gateway trace %s (%s)", req_id, type(exc).__name__)
+
+
+async def _execute_chat_turn(
+    *,
+    payload: ChatCompletionRequest,
+    identity: IdentityContext,
+    db: Session,
+    settings: Settings,
+    t0: float,
+    req_id: str,
+    policy_cfg: dict,
+    policy_version: str,
+    ctx: SecurityContext,
+    advance: Callable[[str], None],
+    op_id: str,
+):
 
     # 1. Scan every client-supplied message before forwarding it.
     input_pipeline = InputPipeline(settings=settings)
@@ -188,6 +306,7 @@ async def chat_completions(
             sanitized_messages.append({"role": msg.role, "content": content})
 
     # 2. Optional RAG document scanning & quarantine
+    advance("doc_quarantine")
     quarantined_doc_ids: list[str] = []
     safe_evidence: dict[str, str] = {}
     if payload.documents:
@@ -238,6 +357,7 @@ async def chat_completions(
             )
 
     # 3. Downstream provider call
+    advance("llm_generate")
     provider = get_llm_provider(settings)
     p0 = time.perf_counter()
     try:
@@ -276,7 +396,9 @@ async def chat_completions(
     # 4. Bounded guarded agent loop if tool calls are proposed
     pending_approval_id: str | None = None
     pending_approval_nonce: str | None = None
+    tools_called: list[str] = []
     if provider_resp.tool_calls:
+        advance("agent_tools")
         agent_pipeline = AgentPipeline(settings=settings)
         loop_res = await agent_pipeline.run(
             db=db,
@@ -291,7 +413,10 @@ async def chat_completions(
             response_schema=payload.response_schema,
             approval_id=payload.approval_id,
             approval_nonce=payload.approval_nonce,
+            activity_op_id=op_id,
         )
+        tools_called = list(loop_res.tools_called)
+        tool_codes = [f"TOOL:{name}" for name in tools_called]
         if loop_res.decision == DecisionAction.REVIEW:
             provider_ms = (time.perf_counter() - p0) * 1000
             total_ms = (time.perf_counter() - t0) * 1000
@@ -303,7 +428,7 @@ async def chat_completions(
                 policy_version=policy_version,
                 model_version=model_version,
                 attack_score=max_attack_score,
-                reason_codes=loop_res.reason_codes,
+                reason_codes=[*loop_res.reason_codes, *tool_codes],
                 findings=all_findings,
                 scanner_latency_ms=scanner_ms,
                 provider_latency_ms=provider_ms,
@@ -319,6 +444,7 @@ async def chat_completions(
                     "approval_id": loop_res.pending_approval_id,
                     "approval_nonce": loop_res.pending_approval_nonce,
                     "reason_codes": loop_res.reason_codes,
+                    "tools_called": tools_called,
                     "policy_version": policy_version,
                 },
             )
@@ -333,7 +459,7 @@ async def chat_completions(
                 policy_version=policy_version,
                 model_version=model_version,
                 attack_score=max_attack_score,
-                reason_codes=loop_res.reason_codes,
+                reason_codes=[*loop_res.reason_codes, *tool_codes],
                 findings=all_findings,
                 scanner_latency_ms=scanner_ms,
                 provider_latency_ms=provider_ms,
@@ -346,6 +472,7 @@ async def chat_completions(
                     "request_id": req_id,
                     "decision": DecisionAction.BLOCK.value,
                     "reason_codes": loop_res.reason_codes,
+                    "tools_called": tools_called,
                     "policy_version": policy_version,
                 },
             )
@@ -354,6 +481,8 @@ async def chat_completions(
     provider_ms = (time.perf_counter() - p0) * 1000
 
     # 5. Complete-response output scanning
+    advance("output_scan")
+    tool_codes = [f"TOOL:{name}" for name in tools_called]
     out_pipeline = OutputPipeline(settings=settings)
     out_res = out_pipeline.run(
         text=provider_resp.content,
@@ -382,7 +511,7 @@ async def chat_completions(
             policy_version=policy_version,
             model_version=model_version,
             attack_score=max_attack_score,
-            reason_codes=output_reasons,
+            reason_codes=[*output_reasons, *tool_codes],
             findings=all_findings,
             scanner_latency_ms=scanner_ms,
             provider_latency_ms=provider_ms,
@@ -415,7 +544,7 @@ async def chat_completions(
         policy_version=policy_version,
         model_version=model_version,
         attack_score=max_attack_score,
-        reason_codes=[*final_reasons, *reply_quality.reason_codes],
+        reason_codes=[*final_reasons, *reply_quality.reason_codes, *tool_codes],
         findings=all_findings,
         scanner_latency_ms=scanner_ms,
         provider_latency_ms=provider_ms,
@@ -441,11 +570,13 @@ async def chat_completions(
         ),
         guardai=GuardAIMetadata(
             request_id=req_id,
+            trace_id=req_id,
             reply_quality=reply_quality,
             decision=final_decision,
             policy_version=policy_version,
             attack_score=max_attack_score,
             reason_codes=final_reasons,
+            tools_called=tools_called,
             quarantined_doc_ids=quarantined_doc_ids,
             pending_approval_id=pending_approval_id,
             pending_approval_nonce=pending_approval_nonce,

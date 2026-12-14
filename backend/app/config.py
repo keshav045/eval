@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -65,9 +65,11 @@ class Settings(BaseSettings):
     max_document_chars: int = Field(default=8000, ge=128, le=100000)
     max_agent_turns: int = Field(default=5, ge=1, le=20)
     rate_limit_rpm: int = Field(default=120, ge=1, le=10000)
+    allow_local_connected_endpoints: bool = False
     approval_ttl_seconds: int = Field(default=600, ge=30, le=86400)
     audit_retention_days: int = Field(default=30, ge=1, le=3650)
     allow_public_registration: bool = True
+    registration_emails: str = ""
     public_registration_rpm: int = Field(default=10, ge=1, le=200)
     prometheus_token: SecretStr | None = None
     max_uploaded_eval_samples: int = Field(default=500, ge=1, le=2000)
@@ -95,6 +97,22 @@ class Settings(BaseSettings):
             "http://127.0.0.1:3000",
         ]
     )
+
+    @field_validator("database_url")
+    @classmethod
+    def use_psycopg(cls, url: str) -> str:
+        # Render supplies the generic PostgreSQL scheme. Keep escaped credentials intact.
+        scheme, sep, rest = url.partition("://")
+        if sep and scheme in {"postgres", "postgresql"}:
+            return f"postgresql+psycopg://{rest}"
+        return url
+
+    def can_register(self, email: str) -> bool:
+        if self.allow_public_registration:
+            return True
+        return email.strip().lower() in {
+            item.strip().lower() for item in self.registration_emails.split(",") if item.strip()
+        }
 
     @property
     def allow_legacy_workspace_registration(self) -> bool:

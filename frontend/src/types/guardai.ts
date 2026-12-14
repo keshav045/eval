@@ -60,6 +60,7 @@ export interface SecurityEventItem {
   attack_score: number;
   severity: string;
   reason_codes: string[];
+  tools_called?: string[];
   redacted_summary: string | null;
   error_class: string | null;
   scanner_latency_ms: number;
@@ -74,6 +75,45 @@ export interface SecurityEventItem {
     score: number;
     redacted_details: string;
   }>;
+}
+
+export interface OngoingOperation {
+  op_id: string;
+  tenant_id: string;
+  application_id: string;
+  operation: string;
+  target: string;
+  stage: string;
+  request_id: string | null;
+  tools_called: string[];
+  elapsed_ms: number | null;
+  started_at: string;
+}
+
+export interface PendingApprovalSummary {
+  id: string;
+  application_id: string;
+  tool: string;
+  arguments_preview_redacted: string | null;
+  user_id: string;
+  policy_version: string;
+  status: string;
+  created_at: string;
+  expiry: string;
+}
+
+export interface LiveActivityResponse {
+  ongoing: OngoingOperation[];
+  pending_approvals: PendingApprovalSummary[];
+  recent_events: SecurityEventItem[];
+  summary: {
+    ongoing_count: number;
+    pending_approval_count: number;
+    recent_events_count: number;
+    total_events: number;
+    tool_calls_count: number;
+    blocked_or_review_count: number;
+  };
 }
 
 export interface PolicyRecord {
@@ -385,6 +425,8 @@ export interface EvaluationRunSummary {
 }
 
 export interface EvaluationRunDetail extends EvaluationRunSummary {
+  trace_id?: string | null;
+  source_trace_id?: string | null;
   dataset_hash: string | null;
   confusion_matrix: { tp: number; fp: number; fn: number; tn: number } | null;
   ablation: Record<
@@ -469,4 +511,36 @@ export interface OtpVerifyResponse {
   tenant_id: string;
   application_id: string;
   is_new_user: boolean;
+}
+
+export type PipelineTraceStatus = "RUNNING" | "COMPLETED" | "WARNING" | "ERROR" | "BLOCKED";
+
+export interface PipelineStep {
+  id: string;
+  parent_step_id: string | null;
+  stage: string;
+  name: string;
+  status: string;
+  latency_ms: number | null;
+  started_at: string;
+  finished_at: string | null;
+  input_summary: string | null;
+  output_summary: string | null;
+  error_message: string | null;
+  metrics: Record<string, unknown>;
+}
+
+export interface PipelineTrace {
+  id: string;
+  application_id: string;
+  name: string;
+  source: string;
+  status: PipelineTraceStatus;
+  input_summary: string | null;
+  output_summary: string | null;
+  metadata: Record<string, unknown>;
+  total_latency_ms: number;
+  started_at: string;
+  finished_at: string | null;
+  steps: PipelineStep[];
 }

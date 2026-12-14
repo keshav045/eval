@@ -11,8 +11,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from redis import RedisError
 from sqlalchemy import text
+from starlette.concurrency import run_in_threadpool
 
-from backend.app.api import auth, chat, evaluations, events, policies, scanning, tools
+from backend.app.api import auth, chat, evaluations, events, policies, scanning, tools, traces
 from backend.app.config import get_settings
 from backend.app.database.seed import seed_development_data
 from backend.app.database.session import get_engine, get_session_factory, init_db
@@ -32,11 +33,19 @@ async def lifespan(_app: FastAPI):
         factory = get_session_factory()
         with factory() as db:
             seed_development_data(db)
-    # Warm up local classifiers/Presidio once at startup when configured
-    try:
-        get_classifier_runtime().readiness()
-    except Exception:
-        pass
+    # Warm up configured detectors before accepting traffic so first requests avoid cold-load timeouts.
+    def _warmup_detectors() -> None:
+        try:
+            get_classifier_runtime().readiness()
+        except Exception:
+            pass
+        if settings.enable_pii_scan and settings.app_env != "test":
+            try:
+                PiiDetector().is_ready()
+            except Exception:
+                pass
+
+    await run_in_threadpool(_warmup_detectors)
     yield
 
 
@@ -80,6 +89,7 @@ def create_app() -> FastAPI:
     app.include_router(tools.router)
     app.include_router(policies.router)
     app.include_router(events.router)
+    app.include_router(traces.router)
     app.include_router(evaluations.router)
 
     @app.get("/health", tags=["health"])

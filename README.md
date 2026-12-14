@@ -63,6 +63,45 @@ Each JSONL line contains a prompt and the actual answer. Add a test category and
 
 Choose **Generate responses with the configured model** to run the same prompts through the model installed on the GuardAI server. The built-in benchmark and golden reliability run are also available under **Evaluations**. See [API documentation](docs/API.md) for the request schemas.
 
+### Trace an External Application
+
+1. Sign in to the React console. Under **Approvals & Keys**, create or select a project, choose **Trace ingestion**, and issue a project key.
+2. Set `GUARDAI_BASE_URL` to a GuardAI URL that the application server can reach. Set `GUARDAI_API_KEY` to the generated key in the application server's environment or secret manager.
+3. From the other project's Python environment, install the SDK with `python -m pip install <path-to-GuardAI>/sdk`. Wrap the request handler and the pipeline stages you want to inspect.
+4. Open **Traces** in GuardAI and select the project. Choose a run to inspect stages, timing, errors, run metadata, and recorded chunks.
+
+```python
+from guardai_client import GuardAIClient
+
+# Create one client at application startup and close it at shutdown.
+guardai = GuardAIClient.from_env()
+
+def answer_question(question):
+    with guardai.trace("Support request", metadata={"environment": "staging", "pipeline_version": "3"}) as run:
+        with run.step("retrieval", "Find relevant chunks") as step:
+            hits = retrieve(question)
+            step.metrics["chunks"] = [
+                {"chunk_id": hit.id, "document_id": hit.document_id, "score": hit.score}
+                for hit in hits[:25]
+            ]
+        with run.step("llm", "Generate answer"):
+            return generate(question, hits)
+```
+
+Replace `retrieve` and `generate` with your application functions. To try the workflow independently of a model provider, set the same environment variables and run `python examples/rag_demo/trace_pipeline.py` from this repository after installing the SDK. The example records chunk size, overlap, source IDs, retrieval score, and a nested chunking step.
+
+**Runtime flow**
+
+```mermaid
+flowchart LR
+    App[External app and model] -->|Project key and SDK spans| API[FastAPI trace API]
+    API --> DB[(SQLite or PostgreSQL)]
+    UI[React Traces dashboard] -->|Workspace session and project filter| API
+    Gateway[GuardAI chat gateway] -->|Built-in stages| DB
+```
+
+The key authorizes telemetry and routes it to its configured project. The SDK supplies visibility into code the external app runs, including splitting, embeddings, retrieval, reranking, and model calls you instrument. Use `AsyncGuardAIClient` and `async with` for async handlers. The number of recorded fields depends on what your application sends. [Trace API and stage schema](docs/API.md#pipeline-tracing)
+
 ### Monitor Normal Chat Conversations
 
 In **Approvals & Keys**, issue a caller key for the project and keep it on your chatbot server. Add the GuardAI calls to your existing chat handler so ordinary conversations produce audit events. Open **Audit Events** and select the project to watch incoming decisions and reply checks.
@@ -142,17 +181,22 @@ Open `http://localhost:5173`.
 
 ### Deploy on Streamlit Community Cloud (`share.streamlit.io`)
 
-GuardAI includes a standalone Streamlit entrypoint ([streamlit_app.py](streamlit_app.py)) with Mode B (RAG Report & LangSmith Trace Audit), Mode A (Overall LLM Scorecard), Golden Reliability Benchmark, and Security/PII Playground:
+GuardAI includes a full Streamlit console ([streamlit_app.py](streamlit_app.py)) with **Mode B: RAG Report & Trace Audit**, **Mode A: Overall LLM Scorecard**, **Golden Reliability Benchmark**, **Guardrails & PII Playground**, **Pipeline Traces**, and **Live Activity & Tool Monitor**:
 
 ```powershell
 # Run locally on port 8501
 streamlit run streamlit_app.py
 ```
 
-To deploy to **Streamlit Community Cloud** from `https://github.com/keshav045/eval`:
-1. In Streamlit Cloud -> **New app**, choose repository `keshav045/eval`, branch `main`, and Main file path `streamlit_app.py`.
-2. In **Advanced settings**, choose Python `3.11`.
-3. Paste your keys into **App settings -> Secrets** using [.streamlit/secrets.toml.example](.streamlit/secrets.toml.example) (`LLM_PROVIDER = "groq"`, `GROQ_API_KEY = "..."`, `GROQ_MODEL = "openai/gpt-oss-20b"`). Never commit `.streamlit/secrets.toml` or `.env`.
+#### How External Apps Work With Streamlit Community Cloud
+Streamlit Community Cloud only runs `streamlit_app.py` behind Streamlit's UI proxy—it does **not** expose custom FastAPI POST endpoints (`POST /v1/traces`, `/v1/chat/completions`) and its local SQLite disk is ephemeral. To inspect live traces from external apps on Streamlit Cloud:
+
+1. **Run a reachable FastAPI ingest API:** deploy `backend.app.main:app` / `backend.app.render:app` with PostgreSQL (for example using [render.yaml](render.yaml) / [Dockerfile.render](Dockerfile.render), Cloud Run, Railway, or a temporary HTTPS tunnel to local `:8000` during testing).
+2. **Deploy the Streamlit UI:** in Streamlit Community Cloud -> **New app**, choose repository `keshav045/eval`, branch `main`, Main file path `streamlit_app.py`, and Python `3.11`.
+3. **Configure Secrets (`App settings -> Secrets`):** use [.streamlit/secrets.toml.example](.streamlit/secrets.toml.example):
+   - Set `GUARDAI_API_URL = "https://<your-api-host>"` and `GUARDAI_API_KEY = "<workspace-admin-or-read-key>"` so Streamlit automatically opens in **Remote FastAPI Backend** mode and shows live traces, events, and evaluations sent to your API.
+   - *(Optional)* Set `DATABASE_URL = "postgresql+psycopg://..."` + `GUARDAI_API_KEY` if using **Embedded Engine** directly against a shared hosted PostgreSQL database, plus `LLM_PROVIDER = "groq"`, `GROQ_API_KEY`, `GROQ_MODEL`. Never commit `.streamlit/secrets.toml` or `.env`.
+4. **Point external apps at the reachable API:** set `GUARDAI_BASE_URL` (or `GUARDAI_URL`) to `https://<your-api-host>` and `GUARDAI_API_KEY` to your project's caller key (`traces:write`, `proxy:call`, or `scan:run`), then instrument stages with `GuardAIClient.from_env()`.
 
 ### Integration Deployment (Docker Compose + PostgreSQL + Redis)
 ```powershell

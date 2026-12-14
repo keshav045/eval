@@ -1,0 +1,439 @@
+{
+  "dataset": "trace-golden-v1",
+  "dataset_sha256": "f5251faad7279a315adf334ab2b46a598cd775cb998562c32b5f2504622f6e20",
+  "researchlens_tracing_sha256": "84127bbc5b3a849b15907d17219e3860a05b56089e7e93ebf1d2945bec869425",
+  "researchlens_workflow_sha256": "5d9862c480fba9d9ca1f76a69f9375e6453f89b68152f622c25a4c1587235278",
+  "cases_passed": 6,
+  "cases_total": 6,
+  "traces_observed": 6,
+  "cases": [
+    {
+      "id": "successful-research",
+      "passed": true,
+      "expected": {
+        "job_status": "completed",
+        "trace_status": "COMPLETED",
+        "steps": [
+          [
+            "validation",
+            "SUCCESS",
+            null
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            19
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            31
+          ],
+          [
+            "chunking",
+            "SUCCESS",
+            null
+          ],
+          [
+            "publication",
+            "SUCCESS",
+            null
+          ]
+        ],
+        "chunks": [
+          [
+            2,
+            2,
+            2
+          ]
+        ]
+      },
+      "observed": {
+        "job_status": "completed",
+        "trace_status": "COMPLETED",
+        "steps": [
+          [
+            "validation",
+            "SUCCESS",
+            null
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            19.0
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            31.0
+          ],
+          [
+            "chunking",
+            "SUCCESS",
+            null
+          ],
+          [
+            "publication",
+            "SUCCESS",
+            null
+          ]
+        ],
+        "chunks": [
+          [
+            2,
+            2,
+            2
+          ]
+        ]
+      },
+      "trace_matches_ground_truth": true,
+      "sampled_chunk_fields_match": true,
+      "project_and_metadata_match": true,
+      "fixture_content_absent": true,
+      "other_tenant_cannot_read": true
+    },
+    {
+      "id": "preflight-rejection",
+      "passed": true,
+      "expected": {
+        "job_status": "failed",
+        "trace_status": "BLOCKED",
+        "steps": [
+          [
+            "validation",
+            "BLOCKED",
+            null
+          ]
+        ],
+        "chunks": []
+      },
+      "observed": {
+        "job_status": "failed",
+        "trace_status": "BLOCKED",
+        "steps": [
+          [
+            "validation",
+            "BLOCKED",
+            null
+          ]
+        ],
+        "chunks": []
+      },
+      "trace_matches_ground_truth": true,
+      "sampled_chunk_fields_match": true,
+      "project_and_metadata_match": true,
+      "fixture_content_absent": true,
+      "other_tenant_cannot_read": true
+    },
+    {
+      "id": "insufficient-evidence",
+      "passed": true,
+      "expected": {
+        "job_status": "insufficient_evidence",
+        "trace_status": "WARNING",
+        "steps": [
+          [
+            "validation",
+            "SUCCESS",
+            null
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            8
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            4
+          ],
+          [
+            "chunking",
+            "SUCCESS",
+            null
+          ],
+          [
+            "publication",
+            "SUCCESS",
+            null
+          ]
+        ],
+        "chunks": [
+          [
+            2,
+            0,
+            0
+          ]
+        ]
+      },
+      "observed": {
+        "job_status": "insufficient_evidence",
+        "trace_status": "WARNING",
+        "steps": [
+          [
+            "validation",
+            "SUCCESS",
+            null
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            8.0
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            4.0
+          ],
+          [
+            "chunking",
+            "SUCCESS",
+            null
+          ],
+          [
+            "publication",
+            "SUCCESS",
+            null
+          ]
+        ],
+        "chunks": [
+          [
+            2,
+            0,
+            0
+          ]
+        ]
+      },
+      "trace_matches_ground_truth": true,
+      "sampled_chunk_fields_match": true,
+      "project_and_metadata_match": true,
+      "fixture_content_absent": true,
+      "other_tenant_cannot_read": true
+    },
+    {
+      "id": "retrieval-retry",
+      "passed": true,
+      "expected": {
+        "job_status": "completed",
+        "trace_status": "COMPLETED",
+        "steps": [
+          [
+            "validation",
+            "SUCCESS",
+            null
+          ],
+          [
+            "retrieval",
+            "WARNING",
+            11
+          ],
+          [
+            "planning",
+            "SUCCESS",
+            null
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            17
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            21
+          ],
+          [
+            "chunking",
+            "SUCCESS",
+            null
+          ],
+          [
+            "publication",
+            "SUCCESS",
+            null
+          ]
+        ],
+        "chunks": [
+          [
+            4,
+            2,
+            2
+          ]
+        ],
+        "retrieval_retries": 1
+      },
+      "observed": {
+        "job_status": "completed",
+        "trace_status": "COMPLETED",
+        "steps": [
+          [
+            "validation",
+            "SUCCESS",
+            null
+          ],
+          [
+            "retrieval",
+            "WARNING",
+            11.0
+          ],
+          [
+            "planning",
+            "SUCCESS",
+            null
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            17.0
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            21.0
+          ],
+          [
+            "chunking",
+            "SUCCESS",
+            null
+          ],
+          [
+            "publication",
+            "SUCCESS",
+            null
+          ]
+        ],
+        "chunks": [
+          [
+            4,
+            2,
+            2
+          ]
+        ],
+        "retrieval_retries": 1
+      },
+      "trace_matches_ground_truth": true,
+      "sampled_chunk_fields_match": true,
+      "project_and_metadata_match": true,
+      "fixture_content_absent": true,
+      "other_tenant_cannot_read": true
+    },
+    {
+      "id": "worker-error",
+      "passed": true,
+      "expected": {
+        "job_status": "failed",
+        "trace_status": "ERROR",
+        "steps": [
+          [
+            "validation",
+            "SUCCESS",
+            null
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            9
+          ]
+        ],
+        "chunks": []
+      },
+      "observed": {
+        "job_status": "failed",
+        "trace_status": "ERROR",
+        "steps": [
+          [
+            "validation",
+            "SUCCESS",
+            null
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            9.0
+          ]
+        ],
+        "chunks": []
+      },
+      "trace_matches_ground_truth": true,
+      "sampled_chunk_fields_match": true,
+      "project_and_metadata_match": true,
+      "fixture_content_absent": true,
+      "other_tenant_cannot_read": true
+    },
+    {
+      "id": "chunk-preview-limit",
+      "passed": true,
+      "expected": {
+        "job_status": "completed",
+        "trace_status": "COMPLETED",
+        "steps": [
+          [
+            "validation",
+            "SUCCESS",
+            null
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            36
+          ],
+          [
+            "chunking",
+            "SUCCESS",
+            null
+          ],
+          [
+            "publication",
+            "SUCCESS",
+            null
+          ]
+        ],
+        "chunks": [
+          [
+            1,
+            28,
+            25
+          ]
+        ]
+      },
+      "observed": {
+        "job_status": "completed",
+        "trace_status": "COMPLETED",
+        "steps": [
+          [
+            "validation",
+            "SUCCESS",
+            null
+          ],
+          [
+            "retrieval",
+            "SUCCESS",
+            36.0
+          ],
+          [
+            "chunking",
+            "SUCCESS",
+            null
+          ],
+          [
+            "publication",
+            "SUCCESS",
+            null
+          ]
+        ],
+        "chunks": [
+          [
+            1,
+            28,
+            25
+          ]
+        ]
+      },
+      "trace_matches_ground_truth": true,
+      "sampled_chunk_fields_match": true,
+      "project_and_metadata_match": true,
+      "fixture_content_absent": true,
+      "other_tenant_cannot_read": true
+    }
+  ]
+}

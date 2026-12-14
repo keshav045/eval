@@ -180,3 +180,38 @@ def test_connected_resolution_rejects_nonpublic_answers(monkeypatch):
             await _resolve_public_ipv4("chat.example.com")
 
     asyncio.run(check())
+
+
+def test_connected_local_loopback_opt_in_still_blocks_ssrf_targets():
+    from backend.app.schemas import ChatbotEndpointRequest
+
+    # Strict default rejects localhost HTTP
+    with pytest.raises(ValueError):
+        chatbot_endpoint.validate_chatbot_endpoint(
+            ChatbotEndpointRequest(url="http://127.0.0.1:8001/chat"), allow_local=False
+        )
+
+    # Opt-in allows explicit loopback dev bots on custom ports
+    assert (
+        chatbot_endpoint.validate_chatbot_endpoint(
+            ChatbotEndpointRequest(url="http://localhost:8001/ask"), allow_local=True
+        )
+        == "localhost"
+    )
+    assert (
+        chatbot_endpoint.validate_chatbot_endpoint(
+            ChatbotEndpointRequest(url="http://127.0.0.1:5000/v1/chat"), allow_local=True
+        )
+        == "127.0.0.1"
+    )
+
+    # Even with local opt-in, remote HTTP and cloud metadata SSRF targets stay blocked
+    for bad_url in (
+        "http://chat.example.com/ask",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.5:8000/ask",
+    ):
+        with pytest.raises(ValueError):
+            chatbot_endpoint.validate_chatbot_endpoint(
+                ChatbotEndpointRequest(url=bad_url), allow_local=True
+            )

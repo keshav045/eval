@@ -13,6 +13,7 @@ from backend.app.config import Settings, get_settings
 from backend.app.database.session import get_db
 from backend.app.dependencies import resolve_policy_config
 from backend.app.evaluation.answer_quality import assess_live_reply
+from backend.app.observability.activity import track_operation
 from backend.app.observability.audit import record_audit_event
 from backend.app.pipelines.input_pipeline import InputPipeline
 from backend.app.pipelines.output_pipeline import OutputPipeline
@@ -52,14 +53,22 @@ async def scan_input(
     t0 = time.perf_counter()
     req_id = f"ga_req_{uuid.uuid4().hex[:12]}"
     policy_cfg = resolve_policy_config(db, identity, payload.policy_id)
-    pipeline = InputPipeline(settings=settings)
-    result = await pipeline.run(
-        text=payload.text,
-        identity=identity,
-        policy_config=policy_cfg,
-        context_type=payload.context_type,
-        destination=payload.destination,
-    )
+    with track_operation(
+        tenant_id=identity.tenant_id,
+        application_id=application_id,
+        operation="scan_input",
+        target=payload.context_type,
+        stage="scanning",
+        request_id=req_id,
+    ):
+        pipeline = InputPipeline(settings=settings)
+        result = await pipeline.run(
+            text=payload.text,
+            identity=identity,
+            policy_config=policy_cfg,
+            context_type=payload.context_type,
+            destination=payload.destination,
+        )
     total_ms = (time.perf_counter() - t0) * 1000
 
     ctx = SecurityContext(
@@ -123,14 +132,22 @@ async def scan_output(
     t0 = time.perf_counter()
     req_id = f"ga_out_{uuid.uuid4().hex[:12]}"
     policy_cfg = resolve_policy_config(db, identity, payload.policy_id)
-    pipeline = OutputPipeline(settings=settings)
-    result = pipeline.run(
-        text=payload.text,
-        identity=identity,
-        policy_config=policy_cfg,
-        expected_json_schema=payload.expected_json_schema,
-        destination=payload.destination,
-    )
+    with track_operation(
+        tenant_id=identity.tenant_id,
+        application_id=identity.application_id,
+        operation="scan_output",
+        target=payload.destination,
+        stage="scanning",
+        request_id=req_id,
+    ):
+        pipeline = OutputPipeline(settings=settings)
+        result = pipeline.run(
+            text=payload.text,
+            identity=identity,
+            policy_config=policy_cfg,
+            expected_json_schema=payload.expected_json_schema,
+            destination=payload.destination,
+        )
     withheld = result.decision.detector_failed or result.decision.action in {DecisionAction.BLOCK, DecisionAction.REVIEW}
     reply_quality = assess_live_reply(
         None if withheld else result.sanitized_text, payload.evidence, result.findings,
@@ -207,14 +224,22 @@ async def scan_documents(
     t0 = time.perf_counter()
     req_id = f"ga_doc_{uuid.uuid4().hex[:12]}"
     policy_cfg = resolve_policy_config(db, identity, payload.policy_id)
-    scanner = DocumentScanner()
-    results, model_version, detector_failed = await scanner.scan_batch(
-        documents=payload.documents,
-        identity=identity,
-        policy_config=policy_cfg,
-        enable_pii=settings.enable_pii_scan,
-        enable_secrets=settings.enable_secret_scan,
-    )
+    with track_operation(
+        tenant_id=identity.tenant_id,
+        application_id=identity.application_id,
+        operation="scan_documents",
+        target=f"{len(payload.documents)}_docs",
+        stage="scanning",
+        request_id=req_id,
+    ):
+        scanner = DocumentScanner()
+        results, model_version, detector_failed = await scanner.scan_batch(
+            documents=payload.documents,
+            identity=identity,
+            policy_config=policy_cfg,
+            enable_pii=settings.enable_pii_scan,
+            enable_secrets=settings.enable_secret_scan,
+        )
     total_ms = (time.perf_counter() - t0) * 1000
 
     allowed_ids = [r.doc_id for r in results if not r.quarantined]

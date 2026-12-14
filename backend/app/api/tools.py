@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from typing import Any
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -12,6 +13,7 @@ from backend.app.config import Settings, get_settings
 from backend.app.database.repositories import ApprovalRepository, ensure_utc
 from backend.app.database.session import get_db
 from backend.app.dependencies import resolve_policy_config
+from backend.app.observability.activity import track_operation
 from backend.app.observability.audit import record_audit_event
 from backend.app.schemas import (
     ApprovalCreateRequest,
@@ -64,70 +66,78 @@ async def authorize_tool(
     policy_cfg = resolve_policy_config(db, identity, payload.policy_id)
     policy_version = str(policy_cfg.get("version", "1.0.0"))
 
-    executor = ScopedToolExecutor()
-    authorizer = ToolAuthorizer()
-    res_tenant, res_owner = executor._resolve_resource_ownership(payload.tool, payload.arguments)
+    with track_operation(
+        tenant_id=identity.tenant_id,
+        application_id=identity.application_id,
+        operation="tool_call",
+        target=payload.tool,
+        stage="execute" if payload.execute else "authorize",
+        request_id=req_id,
+    ):
+        executor = ScopedToolExecutor()
+        authorizer = ToolAuthorizer()
+        res_tenant, res_owner = executor._resolve_resource_ownership(payload.tool, payload.arguments)
 
-    approval_id = payload.approval_id
-    approval_nonce = payload.approval_nonce
-    executed = False
-    tool_output = None
+        approval_id = payload.approval_id
+        approval_nonce = payload.approval_nonce
+        executed = False
+        tool_output = None
 
-    if payload.execute:
-        exec_res = executor.execute(
-            db=db,
-            identity=identity,
-            policy_config=policy_cfg,
-            tool=payload.tool,
-            arguments=payload.arguments,
-            approval_id=payload.approval_id,
-            approval_nonce=payload.approval_nonce,
-        )
-        decision = exec_res.decision
-        authorized = exec_res.executed or decision == DecisionAction.ALLOW
-        executed = exec_res.executed
-        reason_codes = exec_res.reason_codes
-        args_hash = exec_res.arguments_hash
-        tool_output = exec_res.output
-        if decision == DecisionAction.REVIEW and approval_id is None:
-            svc = ApprovalService(settings)
-            pending = svc.create_pending_approval(
+        if payload.execute:
+            exec_res = executor.execute(
                 db=db,
                 identity=identity,
-                policy_version=policy_version,
+                policy_config=policy_cfg,
                 tool=payload.tool,
                 arguments=payload.arguments,
+                approval_id=payload.approval_id,
+                approval_nonce=payload.approval_nonce,
             )
-            approval_id = pending.id
-            approval_nonce = pending.nonce
-    else:
-        auth_res = authorizer.authorize(
-            db=db,
-            identity=identity,
-            policy_config=policy_cfg,
-            tool=payload.tool,
-            arguments=payload.arguments,
-            resource_tenant_id=res_tenant,
-            resource_owner_id=res_owner,
-            explicit_grants=executor.sandbox.calendar_grants,
-            approval_id=payload.approval_id,
-            approval_nonce=payload.approval_nonce,
-        )
-        decision = auth_res.decision
-        authorized = auth_res.authorized
-        reason_codes = auth_res.reason_codes
-        args_hash = auth_res.arguments_hash
-        if decision == DecisionAction.REVIEW and approval_id is None:
-            svc = ApprovalService(settings)
-            pending = svc.create_pending_approval(
+            decision = exec_res.decision
+            authorized = exec_res.executed or decision == DecisionAction.ALLOW
+            executed = exec_res.executed
+            reason_codes = exec_res.reason_codes
+            args_hash = exec_res.arguments_hash
+            tool_output = exec_res.output
+            if decision == DecisionAction.REVIEW and approval_id is None:
+                svc = ApprovalService(settings)
+                pending = svc.create_pending_approval(
+                    db=db,
+                    identity=identity,
+                    policy_version=policy_version,
+                    tool=payload.tool,
+                    arguments=payload.arguments,
+                )
+                approval_id = pending.id
+                approval_nonce = pending.nonce
+        else:
+            auth_res = authorizer.authorize(
                 db=db,
                 identity=identity,
-                policy_version=policy_version,
+                policy_config=policy_cfg,
                 tool=payload.tool,
                 arguments=payload.arguments,
+                resource_tenant_id=res_tenant,
+                resource_owner_id=res_owner,
+                explicit_grants=executor.sandbox.calendar_grants,
+                approval_id=payload.approval_id,
+                approval_nonce=payload.approval_nonce,
             )
-            approval_id = pending.id
-            approval_nonce = pending.nonce
+            decision = auth_res.decision
+            authorized = auth_res.authorized
+            reason_codes = auth_res.reason_codes
+            args_hash = auth_res.arguments_hash
+            if decision == DecisionAction.REVIEW and approval_id is None:
+                svc = ApprovalService(settings)
+                pending = svc.create_pending_approval(
+                    db=db,
+                    identity=identity,
+                    policy_version=policy_version,
+                    tool=payload.tool,
+                    arguments=payload.arguments,
+                )
+                approval_id = pending.id
+                approval_nonce = pending.nonce
 
     total_ms = (time.perf_counter() - t0) * 1000
     ctx = SecurityContext(
@@ -145,7 +155,7 @@ async def authorize_tool(
         policy_version=policy_version,
         model_version=None,
         attack_score=1.0 if decision == DecisionAction.BLOCK else 0.0,
-        reason_codes=reason_codes,
+        reason_codes=[*reason_codes, f"TOOL:{payload.tool}"],
         findings=[],
         scanner_latency_ms=total_ms,
         provider_latency_ms=0.0,
@@ -222,4 +232,25 @@ async def decide_approval(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"error": "APPROVAL_NOT_FOUND", "message": "Approval record not found for tenant."},
         )
+    ctx = SecurityContext(
+        request_id=f"ga_apr_{uuid.uuid4().hex[:12]}",
+        identity=identity,
+        tenant_id=updated.tenant_id,
+        app_id=updated.application_id,
+        source_type="tool_approval",
+    )
+    record_audit_event(
+        db=db,
+        ctx=ctx,
+        endpoint="/v1/approvals/decision",
+        decision=DecisionAction.ALLOW.value if updated.status == "APPROVED" else DecisionAction.BLOCK.value,
+        policy_version=updated.policy_version,
+        model_version=None,
+        attack_score=0.0,
+        reason_codes=[f"TOOL:{updated.tool}", f"APPROVAL_{updated.status}"],
+        findings=[],
+        scanner_latency_ms=0.0,
+        provider_latency_ms=0.0,
+        latency_ms=0.0,
+    )
     return _to_approval_response(updated)

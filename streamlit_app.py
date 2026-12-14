@@ -21,6 +21,12 @@ def _sync_streamlit_secrets_to_env() -> None:
     """Populate server environment variables from st.secrets when deployed on Streamlit Cloud."""
     allowed_keys = (
         "APP_ENV",
+        "DATABASE_URL",
+        "GUARDAI_API_URL",
+        "GUARDAI_BASE_URL",
+        "GUARDAI_URL",
+        "GUARDAI_API_KEY",
+        "ALLOW_LOCAL_CONNECTED_ENDPOINTS",
         "LLM_PROVIDER",
         "GROQ_API_KEY",
         "GROQ_MODEL",
@@ -49,19 +55,23 @@ def _sync_streamlit_secrets_to_env() -> None:
 _sync_streamlit_secrets_to_env()
 
 from backend.app.config import get_settings  # noqa: E402
-from backend.app.database.seed import load_default_policy_config  # noqa: E402
+from backend.app.database.repositories import ADMIN_SCOPES, AuthRepository  # noqa: E402
+from backend.app.database.seed import load_default_policy_config, seed_development_data  # noqa: E402
 from backend.app.evaluation.ingestion import load_and_normalize_report, normalize_langsmith_trace  # noqa: E402
 from backend.app.evaluation.overall_eval import (  # noqa: E402
+    get_connected_starter_jsonl,
     get_starter_overall_jsonl,
     parse_overall_cases,
     run_overall_evaluation,
+    validate_connected_cases,
 )
+from backend.app.evaluation.chatbot_endpoint import validate_chatbot_endpoint  # noqa: E402
 from backend.app.evaluation.rag_pipeline_eval import evaluate_rag_pipeline  # noqa: E402
 from backend.app.evaluation.research_report_eval import STARTER_RESEARCH_REPORT_JSON  # noqa: E402
 from backend.app.evaluation.scoring.reliability_runner import run_golden_reliability_benchmark  # noqa: E402
 from backend.app.pipelines.input_pipeline import InputPipeline  # noqa: E402
 from backend.app.pipelines.output_pipeline import OutputPipeline  # noqa: E402
-from backend.app.schemas import IdentityContext  # noqa: E402
+from backend.app.schemas import ChatbotEndpointRequest, IdentityContext  # noqa: E402
 from sdk.guardai_client import GuardAIClient  # noqa: E402
 
 
@@ -215,8 +225,106 @@ def _render_rag_results(metrics: dict[str, Any]) -> None:
     _render_metric_provenance(audit.get("metric_provenance"))
 
 
+def _resolve_embedded_identity(db: Any, raw_key: str, settings: Any) -> IdentityContext | None:
+    """Resolve authenticated tenant/project scope for embedded DB reads without leaking tenants."""
+    clean_key = (raw_key or "").strip()
+    repo = AuthRepository(db)
+    if clean_key:
+        if clean_key.startswith("ga_ses_"):
+            resolved_session = repo.get_active_session_record(clean_key)
+            if resolved_session is None:
+                raise ValueError("Session token invalid, expired, or revoked.")
+            session_obj, user, app, tenant = resolved_session
+            return IdentityContext(
+                tenant_id=tenant.id,
+                application_id=app.id,
+                user_id=user.email[:64],
+                audit_user_id=user.id,
+                key_id=session_obj.id,
+                role=user.role,
+                scopes=list(ADMIN_SCOPES) if user.role == "admin" else ["events:read", "metrics:read"],
+            )
+        resolved = repo.get_active_key_record(clean_key)
+        if resolved is None:
+            raise ValueError("GUARDAI_API_KEY is invalid, expired, or revoked.")
+        api_key, app, tenant = resolved
+        return IdentityContext(
+            tenant_id=tenant.id,
+            application_id=app.id,
+            user_id=api_key.user_id,
+            audit_user_id=api_key.id,
+            key_id=api_key.id,
+            role=api_key.role,
+            scopes=list(api_key.scopes or []),
+        )
+    if settings.app_env in {"development", "test", "integration"}:
+        seed_development_data(db)
+        return IdentityContext(
+            tenant_id="tenant-alpha",
+            application_id="app-researchlens",
+            user_id="user-alpha-admin",
+            key_id="streamlit_local",
+            role="admin",
+            scopes=list(ADMIN_SCOPES),
+        )
+    return None
+
+
+def _render_trace_steps(steps: list[dict[str, Any]]) -> None:
+    """Render ordered parent/child pipeline stages, retrieved chunks, and step metrics."""
+    if not steps:
+        st.info("No stages reported for this trace yet.")
+        return
+
+    step_ids = {s.get("id") for s in steps if s.get("id")}
+    children: dict[str | None, list[dict[str, Any]]] = {}
+    for step in steps:
+        parent = step.get("parent_step_id")
+        resolved_parent = parent if parent and parent in step_ids else None
+        children.setdefault(resolved_parent, []).append(step)
+
+    def _walk(parent_id: str | None, depth: int) -> None:
+        for step in children.get(parent_id, []):
+            indent = "↳ " * depth
+            latency = step.get("latency_ms")
+            lat_txt = f"{latency:.1f} ms" if isinstance(latency, (int, float)) else "—"
+            header = f"{indent}Step {step.get('step_order', '?')} · {step.get('name')} [{step.get('stage')}] — {step.get('status')} ({lat_txt})"
+            with st.expander(header, expanded=(depth == 0)):
+                c1, c2, c3 = st.columns(3)
+                c1.write(f"**Stage:** `{step.get('stage')}`")
+                c2.write(f"**Status:** `{step.get('status')}`")
+                c3.write(f"**Next:** `{step.get('next_step') or '—'}`")
+                if step.get("input_summary"):
+                    st.write(f"**Input:** {step['input_summary']}")
+                if step.get("output_summary"):
+                    st.write(f"**Output:** {step['output_summary']}")
+                if step.get("error_message"):
+                    st.error(step["error_message"])
+                metrics = dict(step.get("metrics") or {})
+                chunks = metrics.pop("chunks", None)
+                if metrics:
+                    st.json(metrics)
+                if isinstance(chunks, list) and chunks:
+                    dict_chunks = [c for c in chunks if isinstance(c, dict)]
+                    if dict_chunks:
+                        st.caption(f"Reported Chunks ({len(dict_chunks)})")
+                        st.dataframe(pd.DataFrame(dict_chunks), use_container_width=True, hide_index=True)
+                    else:
+                        st.json({"chunks": chunks})
+            _walk(step.get("id"), depth + 1)
+
+    _walk(None, 0)
+
+
 def main() -> None:
     settings = get_settings()
+    env_api_url = (
+        os.environ.get("GUARDAI_API_URL")
+        or os.environ.get("GUARDAI_BASE_URL")
+        or os.environ.get("GUARDAI_URL")
+        or ""
+    ).strip()
+    env_api_key = (os.environ.get("GUARDAI_API_KEY") or "").strip()
 
     with st.sidebar:
         st.title("🛡️ GuardAI")
@@ -224,13 +332,21 @@ def main() -> None:
         exec_mode = st.radio(
             "Execution Engine",
             ["Embedded Engine (Streamlit Ready)", "Remote FastAPI Backend"],
-            index=0,
+            index=1 if env_api_url else 0,
         )
         remote_url = ""
-        remote_key = ""
+        remote_key = env_api_key
         if exec_mode == "Remote FastAPI Backend":
-            remote_url = st.text_input("GuardAI API URL", value="http://127.0.0.1:8000")
-            remote_key = st.text_input("API Bearer Key", type="password", value="ga_dev_alpha_admin_0001")
+            remote_url = st.text_input("GuardAI API URL", value=env_api_url or "http://127.0.0.1:8000")
+            default_remote_key = env_api_key or (
+                "ga_dev_alpha_admin_0001" if settings.app_env != "production" else ""
+            )
+            remote_key = st.text_input("API Bearer Key", type="password", value=default_remote_key)
+        else:
+            st.caption(
+                "To watch live external-app traces on Streamlit Community Cloud, set "
+                "`GUARDAI_API_URL` + `GUARDAI_API_KEY` (or shared PostgreSQL `DATABASE_URL`) in Streamlit Secrets."
+            )
 
         st.divider()
         st.caption(
@@ -239,12 +355,14 @@ def main() -> None:
         )
 
     st.title("GuardAI Evaluation & Guardrails Console")
-    tab_rag, tab_llm, tab_rel, tab_play = st.tabs(
+    tab_rag, tab_llm, tab_rel, tab_play, tab_traces, tab_live = st.tabs(
         [
             "Mode B: RAG Report & Trace Audit",
             "Mode A: Overall LLM Scorecard",
             "Golden Reliability Benchmark",
             "Guardrails & PII Playground",
+            "Pipeline Traces",
+            "Live Activity & Tool Monitor",
         ]
     )
 
@@ -311,11 +429,29 @@ def main() -> None:
 
         eval_mode = st.selectbox(
             "Overall Evaluation Mode",
-            ["captured", "live_model"],
-            format_func=lambda v: "Score Pre-Captured Answers (JSONL)" if v == "captured" else f"Live Configured Model ({settings.llm_provider}: {settings.groq_model})",
+            ["captured", "live_model", "connected"],
+            format_func=lambda v: (
+                "Score Pre-Captured Answers (JSONL)"
+                if v == "captured"
+                else (
+                    "Connect Your Chatbot API (HTTPS / Local)"
+                    if v == "connected"
+                    else f"Live Configured Model ({settings.llm_provider}: {settings.groq_model})"
+                )
+            ),
         )
         source_model = st.text_input("Source System Model (for captured mode)", value="my-chatbot-v1") if eval_mode == "captured" else None
         sys_prompt = st.text_input("System Prompt (for live_model)", value="You are a concise assistant.") if eval_mode == "live_model" else None
+        conn_url = conn_format = conn_model = conn_token = ""
+        if eval_mode == "connected":
+            cc1, cc2 = st.columns([2, 1])
+            conn_url = cc1.text_input("Chatbot Endpoint URL", placeholder="https://chat.example.com/ask")
+            conn_format = cc2.selectbox("API Format", ["question_answer", "openai"])
+            cc3, cc4 = st.columns(2)
+            conn_model = cc3.text_input("Model Name (for openai format)", value="") if conn_format == "openai" else ""
+            conn_token = cc4.text_input("Bearer Token (optional)", type="password", value="")
+            if st.button("Load Sample Connected Questions JSONL"):
+                st.session_state["overall_jsonl"] = get_connected_starter_jsonl()
         jsonl_input = st.text_area("Test Cases (JSONL or JSON array)", key="overall_jsonl", height=200)
 
         if st.button("Run Overall Model Scorecard", type="primary"):
@@ -323,19 +459,44 @@ def main() -> None:
                 try:
                     if exec_mode == "Remote FastAPI Backend":
                         with GuardAIClient(base_url=remote_url, api_key=remote_key) as cli:
-                            queued = cli.evaluate_overall(
-                                "streamlit-overall",
-                                jsonl_input,
-                                mode=eval_mode,
-                                system_prompt=sys_prompt,
-                                source_model=source_model,
-                            )
+                            if eval_mode == "connected":
+                                queued = cli.evaluate_connected_chatbot(
+                                    "streamlit-connected-chatbot",
+                                    jsonl_input,
+                                    url=conn_url.strip(),
+                                    endpoint_format=conn_format,
+                                    model=conn_model.strip() or None,
+                                    bearer_token=conn_token.strip() or None,
+                                )
+                            else:
+                                queued = cli.evaluate_overall(
+                                    "streamlit-overall",
+                                    jsonl_input,
+                                    mode=eval_mode,
+                                    system_prompt=sys_prompt,
+                                    source_model=source_model,
+                                )
                             detail = cli.get_evaluation(queued["run_id"])
                             while detail["status"] in {"QUEUED", "RUNNING"}:
                                 detail = cli.get_evaluation(queued["run_id"])
                             ov_metrics = detail["metrics"]
                     else:
-                        cases, _ = parse_overall_cases(jsonl_input, 200, require_answers=(eval_mode == "captured"))
+                        endpoint_req = None
+                        if eval_mode == "connected":
+                            endpoint_req = ChatbotEndpointRequest(
+                                url=conn_url.strip(),
+                                format=conn_format,
+                                model=conn_model.strip() or None,
+                                bearer_token=conn_token.strip() or None,
+                            )
+                            validate_chatbot_endpoint(
+                                endpoint_req, allow_local=settings.allow_local_connected_endpoints
+                            )
+                        cases, _ = parse_overall_cases(
+                            jsonl_input, 40 if eval_mode == "connected" else 200, require_answers=(eval_mode == "captured")
+                        )
+                        if eval_mode == "connected":
+                            validate_connected_cases(cases)
                         ov_metrics, _, _, _ = asyncio.run(
                             run_overall_evaluation(
                                 cases=cases,
@@ -345,6 +506,7 @@ def main() -> None:
                                 identity=DEFAULT_IDENTITY,
                                 policy_config=_cached_policy(),
                                 settings=settings,
+                                endpoint=endpoint_req,
                             )
                         )
                     ov = ov_metrics["overall"]
@@ -419,6 +581,238 @@ def main() -> None:
                     use_container_width=True,
                     hide_index=True,
                 )
+
+    with tab_traces:
+        st.markdown("Inspect step-by-step **external app & gateway pipeline traces** (`retrieval` → `chunking` → `embedding` → `db_store` → `llm`).")
+        with st.expander("How External Apps Send Traces to GuardAI + Streamlit Community Cloud"):
+            st.markdown(
+                "1. **Streamlit Community Cloud hosts only the dashboard UI** (`*.streamlit.app`) — it cannot receive external `POST /v1/traces` HTTP calls directly.\n"
+                "2. Run the GuardAI FastAPI backend (`uvicorn backend.app.main:app` or `Dockerfile.render` / `render.yaml`) on a reachable HTTPS URL, then configure `GUARDAI_API_URL` and `GUARDAI_API_KEY` in **Streamlit Cloud → App Settings → Secrets** (or share PostgreSQL via `DATABASE_URL`).\n"
+                "3. In your external project `.env`, set `GUARDAI_BASE_URL=<your-reachable-api-url>` and `GUARDAI_API_KEY=<project-caller-key>`, then instrument stages with `GuardAIClient.from_env()`:"
+            )
+            st.code(
+                "from guardai_client import GuardAIClient\n\n"
+                "guardai = GuardAIClient.from_env()\n"
+                "with guardai.trace(\"RAG Pipeline\") as run:\n"
+                "    with run.step(\"retrieval\", \"Vector search\") as step:\n"
+                "        hits = retrieve(query)\n"
+                "        step.metrics[\"chunks\"] = [{\"chunk_id\": h.id, \"score\": h.score} for h in hits]\n"
+                "    with run.step(\"embedding\", \"Encode chunks\") as step:\n"
+                "        step.metrics.update(model=\"text-embedding-3-small\", chunk_count=len(hits))\n"
+                "    with run.step(\"db_store\", \"Save vectors\") as step:\n"
+                "        step.metrics.update(database=\"postgres\", records_written=len(hits))\n",
+                language="python",
+            )
+
+        tc1, tc2 = st.columns([2, 1])
+        trace_app_filter = tc1.text_input("Optional Project Filter (Application ID)", value="", key="traces_app_filter")
+        trace_status_filter = tc2.selectbox(
+            "Trace Status",
+            ["", "RUNNING", "COMPLETED", "WARNING", "ERROR", "BLOCKED"],
+            format_func=lambda v: "All Statuses" if v == "" else v,
+            key="traces_status_filter",
+        )
+        if st.button("Refresh Traces", key="refresh_traces_btn"):
+            st.rerun()
+
+        try:
+            trace_payload: dict[str, Any]
+            if exec_mode == "Remote FastAPI Backend":
+                with GuardAIClient(base_url=remote_url, api_key=remote_key) as cli:
+                    trace_payload = cli.list_traces(
+                        application_id=trace_app_filter.strip() or None,
+                        status=trace_status_filter or None,
+                        limit=30,
+                        include_steps=True,
+                    )
+            else:
+                from backend.app.database.repositories import PipelineTraceRepository
+                from backend.app.database.session import get_session_factory, init_db
+                from backend.app.observability.traces import serialize_pipeline_trace
+
+                init_db()
+                with get_session_factory()() as db:
+                    emb_identity = _resolve_embedded_identity(db, remote_key, settings)
+                    if emb_identity is None:
+                        st.warning(
+                            "In production Embedded mode, set `GUARDAI_API_KEY` + `DATABASE_URL` in Streamlit Secrets "
+                            "or switch Execution Engine to `Remote FastAPI Backend`."
+                        )
+                        trace_payload = {"total": 0, "items": []}
+                    else:
+                        scoped = (
+                            trace_app_filter.strip() or None
+                            if emb_identity.role == "admin"
+                            else emb_identity.application_id
+                        )
+                        rows, total_tr = PipelineTraceRepository(db).list_traces(
+                            tenant_id=emb_identity.tenant_id,
+                            application_id=scoped,
+                            status=trace_status_filter or None,
+                            limit=30,
+                            include_steps=True,
+                        )
+                        trace_payload = {
+                            "total": total_tr,
+                            "items": [serialize_pipeline_trace(t, include_steps=True) for t in rows],
+                        }
+
+            traces_list = trace_payload.get("items") or []
+            tm1, tm2, tm3, tm4 = st.columns(4)
+            tm1.metric("Total Traces", trace_payload.get("total", len(traces_list)))
+            tm2.metric("Running", sum(1 for t in traces_list if t.get("status") == "RUNNING"))
+            tm3.metric("Completed", sum(1 for t in traces_list if t.get("status") == "COMPLETED"))
+            tm4.metric("Warnings / Errors", sum(1 for t in traces_list if t.get("status") in {"WARNING", "ERROR", "BLOCKED"}))
+
+            if traces_list:
+                runs_df = pd.DataFrame(
+                    [
+                        {
+                            "Trace ID": t.get("id"),
+                            "Pipeline": t.get("name"),
+                            "Project": t.get("application_id"),
+                            "Source": t.get("source"),
+                            "Status": t.get("status"),
+                            "Steps": len(t.get("steps") or []),
+                            "Latency ms": t.get("total_latency_ms"),
+                            "Started": str(t.get("started_at")),
+                        }
+                        for t in traces_list
+                    ]
+                )
+                st.dataframe(runs_df, use_container_width=True, hide_index=True)
+                trace_options = {
+                    f"{t.get('name')} [{t.get('status')}] ({t.get('id')})": t for t in traces_list
+                }
+                selected_label = st.selectbox("Inspect Pipeline Trace", list(trace_options.keys()))
+                chosen = trace_options[selected_label]
+                st.subheader(f"{chosen.get('name')} — {chosen.get('status')}")
+                st.caption(
+                    f"Trace ID: `{chosen.get('id')}` · Project: `{chosen.get('application_id')}` · "
+                    f"Source: `{chosen.get('source')}` · Latency: `{chosen.get('total_latency_ms')} ms`"
+                )
+                if chosen.get("input_summary"):
+                    st.write(f"**Run Input:** {chosen['input_summary']}")
+                if chosen.get("output_summary"):
+                    st.write(f"**Run Output:** {chosen['output_summary']}")
+                if chosen.get("metadata"):
+                    with st.expander("Run Metadata"):
+                        st.json(chosen["metadata"])
+                _render_trace_steps(chosen.get("steps") or [])
+            else:
+                st.info("No pipeline traces recorded yet for the selected project/filter.")
+        except Exception as exc:
+            st.error(f"Could not load pipeline traces: {exc}")
+
+    with tab_live:
+        st.markdown("Monitor **ongoing chats, tool invocations, pending approvals, evaluations, and redacted audit events** in real time.")
+        app_filter = st.text_input("Optional Project Filter (Application ID)", value="")
+        if st.button("Refresh Live Activity"):
+            st.rerun()
+        try:
+            if exec_mode == "Remote FastAPI Backend":
+                with GuardAIClient(base_url=remote_url, api_key=remote_key) as cli:
+                    live_data = cli.get_live_activity(application_id=app_filter.strip() or None, limit=30)
+            else:
+                from backend.app.database.repositories import ApprovalRepository, AuditRepository, EvaluationRepository
+                from backend.app.database.session import get_session_factory, init_db
+                from backend.app.observability.activity import extract_tool_names, get_activity_tracker
+
+                init_db()
+                with get_session_factory()() as db:
+                    emb_identity = _resolve_embedded_identity(db, remote_key, settings)
+                    tenant_id = emb_identity.tenant_id if emb_identity else DEFAULT_IDENTITY.tenant_id
+                    scoped = (
+                        app_filter.strip() or None
+                        if emb_identity is None or emb_identity.role == "admin"
+                        else emb_identity.application_id
+                    )
+                    ongoing_rows = get_activity_tracker().list_active(tenant_id, application_id=scoped)
+                    eval_runs = EvaluationRepository(db).list_runs(tenant_id, application_id=scoped, limit=20)
+                    seen_ids = {r.get("request_id") for r in ongoing_rows if r.get("request_id")}
+                    for run in eval_runs:
+                        if run.status in {"QUEUED", "RUNNING"} and run.id not in seen_ids:
+                            ongoing_rows.append(
+                                {
+                                    "op_id": run.id,
+                                    "application_id": run.application_id,
+                                    "operation": "evaluation",
+                                    "target": run.dataset_version,
+                                    "stage": run.status.lower(),
+                                    "tools_called": [],
+                                    "elapsed_ms": None,
+                                }
+                            )
+                    pending_rows = ApprovalRepository(db).list_for_tenant(tenant_id, status="PENDING", limit=30)
+                    if scoped:
+                        pending_rows = [a for a in pending_rows if a.application_id == scoped]
+                    ev_rows, total_evs = AuditRepository(db).list_events(tenant_id=tenant_id, application_id=scoped, limit=30)
+                    serialized_evs = [
+                        {
+                            "created_at": str(ev.created_at),
+                            "application_id": ev.application_id,
+                            "endpoint": ev.endpoint,
+                            "tools_called": extract_tool_names(list(ev.reason_codes_json or [])),
+                            "decision": ev.decision,
+                            "attack_score": ev.attack_score,
+                            "redacted_summary": ev.redacted_summary,
+                            "latency_ms": ev.latency_ms,
+                        }
+                        for ev in ev_rows
+                    ]
+                    live_data = {
+                        "ongoing": ongoing_rows,
+                        "pending_approvals": [
+                            {
+                                "id": a.id,
+                                "application_id": a.application_id,
+                                "tool": a.tool,
+                                "arguments_preview_redacted": a.arguments_preview_redacted,
+                                "status": a.status,
+                            }
+                            for a in pending_rows
+                        ],
+                        "recent_events": serialized_evs,
+                        "summary": {
+                            "ongoing_count": len(ongoing_rows),
+                            "pending_approval_count": len(pending_rows),
+                            "tool_calls_count": sum(1 for e in serialized_evs if e["tools_called"] or e["endpoint"] == "/v1/tools/authorize"),
+                            "blocked_or_review_count": sum(1 for e in serialized_evs if e["decision"] in {"BLOCK", "REVIEW"}),
+                            "total_events": total_evs,
+                        },
+                    }
+            sm = live_data.get("summary") or {}
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Ongoing Operations", sm.get("ongoing_count", 0))
+            m2.metric("Pending Tool Approvals", sm.get("pending_approval_count", 0))
+            m3.metric("Recent Tool Calls", sm.get("tool_calls_count", 0))
+            m4.metric("Total Audit Events", sm.get("total_events", 0))
+            if live_data.get("ongoing"):
+                st.subheader("Ongoing Chats, Tools & Evaluations")
+                st.dataframe(pd.DataFrame(live_data["ongoing"]), use_container_width=True, hide_index=True)
+            if live_data.get("pending_approvals"):
+                st.subheader("Pending Tool Approvals")
+                st.dataframe(pd.DataFrame(live_data["pending_approvals"]), use_container_width=True, hide_index=True)
+            if live_data.get("recent_events"):
+                st.subheader("Recent Chats, Tool Calls & Scans")
+                ev_table = [
+                    {
+                        "Time": e.get("created_at"),
+                        "Project": e.get("application_id"),
+                        "Endpoint": e.get("endpoint"),
+                        "Tools Called": ", ".join(e.get("tools_called") or []) or "—",
+                        "Decision": e.get("decision"),
+                        "Attack Score": e.get("attack_score"),
+                        "Summary": e.get("redacted_summary"),
+                        "Latency ms": e.get("latency_ms"),
+                    }
+                    for e in live_data["recent_events"]
+                ]
+                st.dataframe(pd.DataFrame(ev_table), use_container_width=True, hide_index=True)
+            else:
+                st.info("No audit events recorded yet for this workspace.")
+        except Exception as exc:
+            st.error(f"Could not load live activity: {exc}")
 
 
 if __name__ == "__main__":

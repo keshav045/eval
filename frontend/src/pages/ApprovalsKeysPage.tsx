@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { GuardAIApi } from "../services/api";
+import { GuardAIApi, TRACE_BASE_URL } from "../services/api";
 import type { ApiKeyRecord, ApplicationRecord, ApprovalRecord } from "../types/guardai";
 
 export function ApprovalsKeysPage({
@@ -19,7 +19,9 @@ export function ApprovalsKeysPage({
   const [newAppId, setNewAppId] = useState("");
   const [newAppName, setNewAppName] = useState("");
   const [creatingApp, setCreatingApp] = useState(false);
-  const [newUser, setNewUser] = useState("user-alpha-demo");
+  const [newUser, setNewUser] = useState("app-server");
+  const [keyPurpose, setKeyPurpose] = useState("tracing");
+  const [issuingKey, setIssuingKey] = useState(false);
   const [ttlDays, setTtlDays] = useState(90);
   const [newRawKey, setNewRawKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -70,11 +72,15 @@ export function ApprovalsKeysPage({
 
   const issueKey = async () => {
     setError(null);
+    setIssuingKey(true);
+    setNewRawKey(null);
     try {
+      const scopes = keyPurpose === "tracing" ? ["traces:write"]
+        : ["proxy:call", "scan:run", "tools:authorize", "documents:read", "evaluations:run", "traces:write"];
       const created = await api.createKey(
         newUser.trim(),
         "caller",
-        ["proxy:call", "scan:run", "tools:authorize", "documents:read", "evaluations:run"],
+        scopes,
         ttlDays,
         targetAppId || undefined
       );
@@ -82,6 +88,8 @@ export function ApprovalsKeysPage({
       await load();
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setIssuingKey(false);
     }
   };
 
@@ -96,7 +104,7 @@ export function ApprovalsKeysPage({
 
   return (
     <div>
-      <h2 style={{ marginTop: 0 }}>Scoped Approvals & Gateway Keys</h2>
+      <h2 style={{ marginTop: 0 }}>Approvals & Keys</h2>
       {error && <div className="error-box">{error}</div>}
 
       <div className="card" style={{ marginBottom: 16 }}>
@@ -192,7 +200,7 @@ export function ApprovalsKeysPage({
       </div>
 
       <div className="card">
-        <h3>Gateway API Keys (Hashed Storage Only)</h3>
+        <h3>Project API Keys</h3>
         <form className="row" style={{ marginBottom: 12 }} onSubmit={(event) => {
           event.preventDefault();
           void issueKey();
@@ -208,13 +216,21 @@ export function ApprovalsKeysPage({
               ))}
             </select>
           </label>
+          <label>
+            Purpose{" "}
+            <select value={keyPurpose} onChange={(e) => setKeyPurpose(e.target.value)}>
+              <option value="tracing">Trace ingestion</option>
+              <option value="gateway">Gateway and tracing</option>
+            </select>
+          </label>
           <label>User ID <input required maxLength={64} value={newUser} onChange={(e) => setNewUser(e.target.value)} /></label>
           <label>Expires in days <input type="number" required min={1} max={365} value={ttlDays} onChange={(e) => setTtlDays(Number(e.target.value))} /></label>
-          <button className="primary" disabled={!newUser.trim()} type="submit">Issue Scoped Caller Key</button>
+          <button className="primary" disabled={issuingKey || !newUser.trim()} type="submit">Issue Project Key</button>
         </form>
         {newRawKey && (
-          <div style={{ marginBottom: 12, color: "var(--allow)" }} className="mono">
-            Issued key (shown once): {newRawKey}
+          <div className="trace-connection">
+            <p>Copy these values into your application server’s environment. The key is shown once.</p>
+            <pre className="trace-data">{`GUARDAI_BASE_URL=${TRACE_BASE_URL}\nGUARDAI_API_KEY=${newRawKey}`}</pre>
           </div>
         )}
         <table>

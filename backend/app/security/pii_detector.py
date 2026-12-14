@@ -174,6 +174,21 @@ NER_TECH_ALLOWLIST = {
     "triviaqa",
     "hotpotqa",
     "gsm8k",
+    "cedar",
+    "opa",
+    "info",
+    "container",
+    "scanning",
+    "scanner",
+    "markdown",
+    "json",
+    "yaml",
+    "http",
+    "https",
+    "tls",
+    "ssl",
+    "rbac",
+    "acl",
 }
 
 NER_PREFIX_STOPWORDS = {
@@ -317,9 +332,12 @@ class PiiDetector:
             "sales",
             "the",
         }
+        non_person_words = stop_words | NER_TECH_ALLOWLIST | {
+            "info", "information", "details", "page", "help", "settings", "us", "section", "portal",
+        }
         for match in name_ctx_re.finditer(text):
             candidate = match.group(1)
-            if candidate.lower().split()[0] in stop_words:
+            if any(w in non_person_words for w in candidate.lower().split()):
                 continue
             extra.append(("PERSON", match.start(1), match.end(1), 0.72))
 
@@ -375,8 +393,12 @@ class PiiDetector:
             if start >= end:
                 continue
             if ent in {"PERSON", "LOCATION"}:
+                if (start > 0 and text[start - 1].isalnum()) or (end < len(text) and text[end].isalnum()):
+                    continue
                 raw = text[start:end]
                 snippet = raw.strip()
+                if snippet.lstrip("'’").lower() in {"s", "t", "re", "ve", "ll", "d", "m"}:
+                    continue
                 start += len(raw) - len(raw.lstrip())
                 end = start + len(snippet)
                 today_prefix = HINGLISH_TODAY_PREFIX.match(text, start)

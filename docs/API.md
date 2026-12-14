@@ -1,8 +1,45 @@
-# GuardAI Evaluation API Documentation
+# GuardAI API Documentation
 
 All evaluation endpoints require bearer authentication with scope `evaluations:run`. Runs execute asynchronously and return HTTP `202 Accepted` with `run_id`, which can be polled at `GET /v1/evaluations/{run_id}`.
 
 ---
+
+## Pipeline Tracing
+
+Issue a project key with scope `traces:write` and send it using the `Authorization: Bearer <key>` header. The project comes from the key. Tenant admins can target another project within their workspace with `application_id`. Reading traces requires a session or key with `events:read`. Existing `scan:run` and `proxy:call` keys can also submit traces for their project.
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /v1/traces` | Start a run with `name`, optional `trace_id`, `metadata`, and `input_summary`. Include an optional `steps` array and terminal `status` to submit a completed trace in one request. |
+| `POST /v1/traces/{trace_id}/steps` | Start or update a stage using the same `step_id`. Send `parent_step_id` to nest it under an earlier stage in this run. |
+| `POST /v1/traces/{trace_id}/complete` | Finish a run with `status` (`COMPLETED`, `WARNING`, `ERROR`, or `BLOCKED`), optional `output_summary`, `metadata`, and `total_latency_ms`. |
+| `GET /v1/traces` | Read project runs with optional `application_id`, `status`, `limit`, and `offset`. Use `include_steps=false` for a compact list. |
+| `GET /v1/traces/{trace_id}` | Read one run and its stages, including timestamps, summaries, metrics, and errors. |
+
+For a chunking stage, send a payload like this to the steps endpoint. `metrics` also supports retrieval scores, embedding model, token counts, and any application measurements you supply.
+
+```json
+{
+  "step_id": "stp_7e6d86befd744755b5a124d22a00284a",
+  "stage": "chunking",
+  "name": "Split support articles",
+  "status": "SUCCESS",
+  "latency_ms": 11.4,
+  "metrics": {
+    "strategy": "recursive_character",
+    "chunk_size": 512,
+    "chunk_overlap": 64,
+    "chunk_count": 43,
+    "chunks": [{"chunk_id": "hours:0", "document_id": "hours", "char_count": 386, "metadata": {"page": 1}}]
+  }
+}
+```
+
+Use unique, opaque IDs for traces and steps. Reuse those IDs when retrying a submission to avoid duplicates. Parents must be submitted before their children. A trace accepts up to 500 steps, and an individual submission accepts up to 100 inline steps. GuardAI bounds the depth and size of stored metadata, including at most 25 entries per list, and redacts recognized secrets. Send counts, opaque IDs, and sanitized summaries. Any submitted summaries or chunk previews can be read by the project's trace viewers.
+
+The Python SDK sends the start and end of each instrumented stage and logs delivery errors while allowing the application to continue. Telemetry requests count against the project's key rate limit. The SDK's online delivery runs in the request path. The API also accepts completed traces in batches submitted by a caller-managed worker. Stored traces are currently retained independently of audit events.
+
+Requests to `POST /v1/chat/completions` record the gateway's own stages automatically. Completed chat responses include `guardai.trace_id`. The gateway trace records its model, usage, and observed scans. Instrument chunking, retrieval, or other operations performed by the calling application through the trace API or SDK.
 
 ## Live Chat Monitoring
 

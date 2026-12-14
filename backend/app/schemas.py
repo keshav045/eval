@@ -264,6 +264,7 @@ class ChatCompletionRequest(BaseModel):
     tools_allowed: bool = True
     approval_id: str | None = None
     approval_nonce: str | None = None
+    trace_id: str | None = Field(default=None, min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_-]{3,64}$")
 
 
 class ChatChoiceMessage(BaseModel):
@@ -290,9 +291,11 @@ class GuardAIMetadata(BaseModel):
     policy_version: str
     attack_score: float
     reason_codes: list[str] = Field(default_factory=list)
+    tools_called: list[str] = Field(default_factory=list)
     quarantined_doc_ids: list[str] = Field(default_factory=list)
     pending_approval_id: str | None = None
     pending_approval_nonce: str | None = None
+    trace_id: str | None = None
     latency_ms: float
 
 
@@ -428,6 +431,7 @@ class OverallEvaluationRequest(BaseModel):
     jsonl_content: str = Field(min_length=2, max_length=524288)
     mode: Literal["live_model", "captured", "connected"] = "live_model"
     endpoint: ChatbotEndpointRequest | None = None
+    source_trace_id: str | None = Field(default=None, min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     system_prompt: str | None = Field(default=None, max_length=4000)
     source_model: str | None = Field(default=None, max_length=128)
     application_id: str | None = Field(default=None, max_length=64)
@@ -512,3 +516,83 @@ class AuthMeResponse(BaseModel):
     application_id: str
     role: str
     auth_type: Literal["session", "api_key"]
+
+
+PipelineTraceStatus = Literal["RUNNING", "COMPLETED", "WARNING", "ERROR", "BLOCKED"]
+PipelineStepStatus = Literal["RUNNING", "SUCCESS", "WARNING", "ERROR", "BLOCKED", "SKIPPED"]
+
+
+class PipelineStepCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    step_id: str | None = Field(default=None, min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_-]{3,64}$")
+    parent_step_id: str | None = Field(default=None, min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_-]{3,64}$")
+    stage: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=128)
+    status: PipelineStepStatus = "SUCCESS"
+    step_order: int | None = Field(default=None, ge=1, le=500)
+    next_step: str | None = Field(default=None, max_length=128)
+    input_summary: str | None = Field(default=None, max_length=2000)
+    output_summary: str | None = Field(default=None, max_length=2000)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    error_message: str | None = Field(default=None, max_length=1000)
+    latency_ms: float | None = Field(default=None, ge=0.0, le=3600000.0)
+
+
+class PipelineTraceCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trace_id: str | None = Field(default=None, min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_-]{3,64}$")
+    application_id: str | None = Field(default=None, max_length=64)
+    name: str = Field(min_length=1, max_length=128)
+    status: PipelineTraceStatus = "RUNNING"
+    input_summary: str | None = Field(default=None, max_length=2000)
+    output_summary: str | None = Field(default=None, max_length=2000)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    total_latency_ms: float | None = Field(default=None, ge=0.0, le=3600000.0)
+    steps: list[PipelineStepCreateRequest] = Field(default_factory=list, max_length=100)
+
+
+class PipelineTraceCompleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["COMPLETED", "WARNING", "ERROR", "BLOCKED"] = "COMPLETED"
+    output_summary: str | None = Field(default=None, max_length=2000)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    total_latency_ms: float | None = Field(default=None, ge=0.0, le=3600000.0)
+
+
+class PipelineStepResponse(BaseModel):
+    id: str
+    trace_id: str
+    step_order: int
+    parent_step_id: str | None = None
+    stage: str
+    name: str
+    status: str
+    next_step: str | None = None
+    input_summary: str | None = None
+    output_summary: str | None = None
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    error_message: str | None = None
+    latency_ms: float | None = None
+    started_at: datetime
+    finished_at: datetime | None = None
+
+
+class PipelineTraceResponse(BaseModel):
+    id: str
+    tenant_id: str
+    application_id: str
+    user_id: str
+    name: str
+    source: str
+    status: str
+    input_summary: str | None = None
+    output_summary: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    total_latency_ms: float
+    started_at: datetime
+    finished_at: datetime | None = None
+    step_flow: list[str] = Field(default_factory=list)
+    steps: list[PipelineStepResponse] = Field(default_factory=list)

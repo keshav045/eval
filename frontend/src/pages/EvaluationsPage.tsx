@@ -117,10 +117,12 @@ export function EvaluationsPage({
   api,
   selectedAppId,
   applications,
+  onOpenTrace,
 }: {
   api: GuardAIApi;
   selectedAppId: string;
   applications: ApplicationRecord[];
+  onOpenTrace: (applicationId: string, traceId: string) => void;
 }) {
   const [runs, setRuns] = useState<EvaluationRunSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -337,9 +339,9 @@ export function EvaluationsPage({
 
   const handleFileSelected = (file: File | undefined) => {
     if (!file) return;
-    const maxBytes = isReportMode ? 2097152 : 524288;
+    const maxBytes = isReportMode ? 5242880 : 524288;
     if (file.size > maxBytes) {
-      setError(`Choose a file up to ${isReportMode ? "2 MiB" : "512 KiB"}.`);
+      setError(`Choose a file up to ${isReportMode ? "5 MiB" : "512 KiB"}.`);
       return;
     }
     setError(null);
@@ -456,7 +458,7 @@ export function EvaluationsPage({
               />
             </div>
             <p className="mono" style={{ color: "var(--muted)", fontSize: 12, marginBottom: 0 }}>
-              Use your chatbot?s API endpoint. GuardAI sends each question and keeps references and grading evidence in the evaluator.
+              Use your chatbot&apos;s public HTTPS endpoint on port 443. GuardAI sends each question and keeps references and grading evidence in the evaluator.
             </p>
           </div>
         )}
@@ -487,6 +489,27 @@ export function EvaluationsPage({
               value={reportQuestionOverride}
               onChange={(e) => setReportQuestionOverride(e.target.value)}
             />
+            <div className="row" style={{ marginBottom: 6 }}>
+              <span className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>Optional LangSmith Trace JSON</span>
+              <input
+                type="file"
+                accept=".json,.txt"
+                aria-label="Upload LangSmith trace JSON"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  if (file.size > 5242880) {
+                    setError("Choose a trace file up to 5 MiB.");
+                    return;
+                  }
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    if (typeof reader.result === "string") setLangsmithTraceText(reader.result);
+                  };
+                  reader.readAsText(file);
+                }}
+              />
+            </div>
             <textarea
               rows={3}
               aria-label="Optional LangSmith trace JSON"
@@ -645,9 +668,22 @@ export function EvaluationsPage({
       {selected && selected.id === selectedId && (
         <div className="card">
           <h3>Run Detail: {selected.id} ({selected.status})</h3>
+          {selected.trace_id && (
+            <div className="row" style={{ marginBottom: 12 }}>
+              <button className="secondary" onClick={() => onOpenTrace(selected.application_id, selected.trace_id!)}>
+                Open evaluation trace
+              </button>
+              {selected.source_trace_id && (
+                <button className="secondary" onClick={() => onOpenTrace(selected.application_id, selected.source_trace_id!)}>
+                  Open application trace
+                </button>
+              )}
+            </div>
+          )}
           {selected.error_message && <div className="error-box">{selected.error_message}</div>}
           {overall && (
             <div style={{ marginBottom: 16 }}>
+              <p>Quality scores use text overlap, topic and evidence checks. Inspect the cases before relying on a score.</p>
               {overall.warnings && overall.warnings.length > 0 && (
                 <div className="error-box" style={{ marginBottom: 12 }}>
                   <strong>Audit Warnings</strong>

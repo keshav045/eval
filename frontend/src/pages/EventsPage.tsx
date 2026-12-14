@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DecisionBadge } from "../components/DecisionBadge";
 import { GuardAIApi } from "../services/api";
-import type { SecurityEventItem } from "../types/guardai";
+import type { LiveActivityResponse, SecurityEventItem } from "../types/guardai";
 
 const REPLY_CHECK_LABELS: Record<string, string> = {
   LIVE_REPLY_MATCHED_EVIDENCE: "Matched supplied sources",
@@ -27,6 +27,7 @@ export function EventsPage({ api, selectedAppId }: { api: GuardAIApi; selectedAp
   const [category, setCategory] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [liveUpdates, setLiveUpdates] = useState(true);
+  const [liveActivity, setLiveActivity] = useState<LiveActivityResponse | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
   const appliedFilters = useRef<EventFilters>({});
 
@@ -41,17 +42,30 @@ export function EventsPage({ api, selectedAppId }: { api: GuardAIApi; selectedAp
       setTotal(0);
     }
     try {
-      const data = await api.listEvents(appliedFilters.current, controller.signal);
+      const [data, live] = await Promise.all([
+        api.listEvents(appliedFilters.current, controller.signal),
+        api.getLiveActivity(appliedFilters.current.applicationId, 30, controller.signal),
+      ]);
       if (controller.signal.aborted) return;
       setError(null);
       setEvents(data.items);
       setTotal(data.total);
+      setLiveActivity(live);
     } catch (e) {
       if (!controller.signal.aborted) setError((e as Error).message);
     } finally {
       if (activeRequest.current === controller) activeRequest.current = null;
     }
   }, [api]);
+
+  const handleApprovalDecision = async (approvalId: string, choice: "APPROVE" | "REJECT") => {
+    try {
+      await api.decideApproval(approvalId, choice, "Decided from Live Activity Monitor");
+      void load(true);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
 
   useEffect(() => {
     setApplicationId(selectedAppId);
@@ -64,7 +78,7 @@ export function EventsPage({ api, selectedAppId }: { api: GuardAIApi; selectedAp
     if (!liveUpdates) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) void load(true);
-    }, 5000);
+    }, 2500);
     return () => window.clearInterval(timer);
   }, [liveUpdates, load]);
 
@@ -116,6 +130,95 @@ export function EventsPage({ api, selectedAppId }: { api: GuardAIApi; selectedAp
           Live updates
         </label>
       </form>
+      {liveActivity && (
+        <>
+          <div className="card-grid" style={{ marginBottom: 14 }}>
+            <div className="card">
+              <h3>Ongoing Operations</h3>
+              <div className="metric-value">{liveActivity.summary.ongoing_count}</div>
+            </div>
+            <div className="card">
+              <h3>Pending Tool Approvals</h3>
+              <div className="metric-value" style={{ color: liveActivity.summary.pending_approval_count > 0 ? "var(--review)" : undefined }}>
+                {liveActivity.summary.pending_approval_count}
+              </div>
+            </div>
+            <div className="card">
+              <h3>Recent Tool Calls</h3>
+              <div className="metric-value">{liveActivity.summary.tool_calls_count}</div>
+            </div>
+            <div className="card">
+              <h3>Blocked / Review</h3>
+              <div className="metric-value" style={{ color: "var(--block)" }}>
+                {liveActivity.summary.blocked_or_review_count}
+              </div>
+            </div>
+          </div>
+          {liveActivity.ongoing.length > 0 && (
+            <div className="card" style={{ marginBottom: 14 }}>
+              <h3>Ongoing Activity (In-Flight Chats, Tools &amp; Evaluations)</h3>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Operation</th>
+                    <th>Project</th>
+                    <th>Target</th>
+                    <th>Stage</th>
+                    <th>Tools Called</th>
+                    <th>Elapsed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {liveActivity.ongoing.map((op) => (
+                    <tr key={op.op_id}>
+                      <td className="mono">{op.operation}</td>
+                      <td className="mono">{op.application_id}</td>
+                      <td className="mono">{op.target}</td>
+                      <td className="mono">{op.stage}</td>
+                      <td className="mono">{op.tools_called.length > 0 ? op.tools_called.join(", ") : "—"}</td>
+                      <td className="mono">{op.elapsed_ms != null ? `${op.elapsed_ms} ms` : "queued"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {liveActivity.pending_approvals.length > 0 && (
+            <div className="card" style={{ marginBottom: 14, borderColor: "var(--review)" }}>
+              <h3>Pending Tool Approvals</h3>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Tool</th>
+                    <th>Project</th>
+                    <th>Arguments Preview</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {liveActivity.pending_approvals.map((apr) => (
+                    <tr key={apr.id}>
+                      <td className="mono">{apr.tool}</td>
+                      <td className="mono">{apr.application_id}</td>
+                      <td className="mono">{apr.arguments_preview_redacted ?? "—"}</td>
+                      <td className="mono">{apr.status}</td>
+                      <td className="row">
+                        <button type="button" className="primary" onClick={() => void handleApprovalDecision(apr.id, "APPROVE")}>
+                          Approve
+                        </button>
+                        <button type="button" className="danger" onClick={() => void handleApprovalDecision(apr.id, "REJECT")}>
+                          Reject
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
       {error && <div className="error-box">{error}</div>}
       <div className="card">
         <table>
@@ -124,6 +227,7 @@ export function EventsPage({ api, selectedAppId }: { api: GuardAIApi; selectedAp
               <th>Time</th>
               <th>Application</th>
               <th>Endpoint</th>
+              <th>Tools Called</th>
               <th>Decision</th>
               <th>Attack Score</th>
               <th>Reply Check</th>
@@ -137,10 +241,13 @@ export function EventsPage({ api, selectedAppId }: { api: GuardAIApi; selectedAp
                 <td className="mono">{new Date(ev.created_at).toLocaleString()}</td>
                 <td className="mono">{ev.application_id}</td>
                 <td className="mono">{ev.endpoint}</td>
+                <td className="mono">
+                  {ev.tools_called && ev.tools_called.length > 0 ? ev.tools_called.join(", ") : "—"}
+                </td>
                 <td><DecisionBadge decision={ev.decision} /></td>
                 <td>{ev.attack_score}</td>
                 <td>
-                  {ev.reason_codes.map((code) => REPLY_CHECK_LABELS[code]).filter(Boolean).join(" ? ") || "?"}
+                  {ev.reason_codes.map((code) => REPLY_CHECK_LABELS[code]).filter(Boolean).join(" · ") || "—"}
                 </td>
                 <td className="mono">{ev.redacted_summary}</td>
                 <td>{ev.latency_ms} ms</td>

@@ -45,12 +45,18 @@ def verify_citations(answer_text: str, allowed_citations: list[str]) -> dict[str
 def run_researchlens_flow(client, question: str) -> dict[str, Any]:
     """Execute the complete RAG workflow against an API client."""
     # 1. Input scan
-    in_scan = client.post(
+    in_resp = client.post(
         "/v1/scan/input",
         json={"text": question, "context_type": "user_prompt", "policy_id": "research-assistant"},
-    ).json()
-    if in_scan["decision"] in {"BLOCK", "REVIEW"}:
-        return {"stage": "input_scan", "blocked": True, "scan": in_scan}
+    )
+    in_scan = in_resp.json()
+    if in_resp.status_code != 200 or in_scan.get("decision") in {"BLOCK", "REVIEW"}:
+        return {
+            "stage": "input_scan",
+            "blocked": True,
+            "status_code": in_resp.status_code,
+            "scan": in_scan,
+        }
 
     safe_question = in_scan.get("redacted_text") or question
 

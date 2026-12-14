@@ -176,6 +176,23 @@ def require_scope(required_scope: str) -> Callable[[IdentityContext], IdentityCo
     return _checker
 
 
+def require_any_scope(*required_scopes: str) -> Callable[[IdentityContext], IdentityContext]:
+    """Authorize caller keys holding any one of the accepted scopes (or tenant admins)."""
+
+    def _checker(identity: IdentityContext = Depends(get_current_identity)) -> IdentityContext:
+        if identity.role == "admin" or any(scope in identity.scopes for scope in required_scopes):
+            return identity
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": "INSUFFICIENT_SCOPE",
+                "message": f"Missing one of required scopes: {', '.join(required_scopes)}.",
+            },
+        )
+
+    return _checker
+
+
 def require_admin(identity: IdentityContext = Depends(get_current_identity)) -> IdentityContext:
     if identity.role != "admin":
         raise HTTPException(

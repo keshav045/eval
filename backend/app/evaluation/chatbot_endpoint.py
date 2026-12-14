@@ -9,6 +9,7 @@ import json
 import re
 import socket
 import time
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -28,30 +29,39 @@ class ChatbotEndpointError(Exception):
     """A transport or protocol error safe to record in an evaluation result."""
 
 
-def validate_chatbot_endpoint(endpoint: ChatbotEndpointRequest) -> str:
+def validate_chatbot_endpoint(endpoint: ChatbotEndpointRequest, *, allow_local: bool = False) -> str:
     url = endpoint.url
-    invalid_url = "Enter a public HTTPS chatbot endpoint on port 443 with a DNS hostname."
+    invalid_url = (
+        "Enter a public HTTPS endpoint on port 443 (or a localhost URL when ALLOW_LOCAL_CONNECTED_ENDPOINTS=true)."
+        if allow_local
+        else "Enter a public HTTPS chatbot endpoint on port 443 with a DNS hostname."
+    )
     if not url.isascii() or "\\" in url or any(ord(char) <= 32 or ord(char) == 127 for char in url):
         raise ValueError(invalid_url)
     try:
         parts = urlsplit(url)
-        hostname = parts.hostname
-        if (
-            parts.scheme != "https"
-            or not hostname
-            or "." not in hostname
-            or len(hostname) > 253
-            or not all(_DOMAIN_LABEL.fullmatch(label) for label in hostname.split("."))
-            or parts.netloc.lower() not in {hostname, f"{hostname}:443"}
-            or "#" in url
-        ):
+        hostname = (parts.hostname or "").lower()
+        if not hostname or "#" in url or parts.username or parts.password:
             raise ValueError
-        try:
-            ipaddress.ip_address(hostname)
-        except ValueError:
-            pass
+        is_loopback = hostname in {"localhost", "127.0.0.1", "::1"}
+        if allow_local and is_loopback:
+            if parts.scheme not in {"http", "https"}:
+                raise ValueError
         else:
-            raise ValueError
+            if (
+                parts.scheme != "https"
+                or "." not in hostname
+                or len(hostname) > 253
+                or not all(_DOMAIN_LABEL.fullmatch(label) for label in hostname.split("."))
+                or parts.netloc.lower() not in {hostname, f"{hostname}:443"}
+            ):
+                raise ValueError
+            try:
+                ipaddress.ip_address(hostname)
+            except ValueError:
+                pass
+            else:
+                raise ValueError
     except ValueError:
         raise ValueError(invalid_url) from None
     if endpoint.bearer_token and not _BEARER_TOKEN.fullmatch(endpoint.bearer_token.get_secret_value()):
@@ -84,28 +94,43 @@ class ChatbotEndpoint:
     hostname: str
     address: str
     deadline: float
+    is_https: bool = True
 
     @classmethod
-    async def connect(cls, settings: ChatbotEndpointRequest) -> ChatbotEndpoint:
-        hostname = validate_chatbot_endpoint(settings)
-        return cls(settings, hostname, await _resolve_public_ipv4(hostname), time.monotonic() + MAX_RUN_SECONDS)
+    async def connect(cls, settings: ChatbotEndpointRequest, *, allow_local: bool = False) -> ChatbotEndpoint:
+        hostname = validate_chatbot_endpoint(settings, allow_local=allow_local)
+        parts = urlsplit(settings.url)
+        is_loopback = hostname in {"localhost", "127.0.0.1", "::1"}
+        if allow_local and is_loopback:
+            resolved = "::1" if hostname == "::1" else "127.0.0.1"
+        else:
+            resolved = await _resolve_public_ipv4(hostname)
+        return cls(
+            settings,
+            hostname,
+            resolved,
+            time.monotonic() + MAX_RUN_SECONDS,
+            is_https=(parts.scheme == "https"),
+        )
 
-    async def answer(self, question: str) -> tuple[str, float]:
+    async def answer(self, question: str) -> tuple[str, float, dict[str, Any]]:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise ChatbotEndpointError("CONNECTED_RUN_TIME_LIMIT")
         timeout = min(remaining, REQUEST_SECONDS)
         started = time.perf_counter()
         try:
-            answer = await asyncio.wait_for(self._request(question, timeout), timeout=timeout)
+            answer, metadata = await asyncio.wait_for(self._request(question, timeout), timeout=timeout)
         except (httpx.TimeoutException, TimeoutError) as exc:
             raise ChatbotEndpointError("CONNECTED_REQUEST_TIMEOUT") from exc
         except (httpx.HTTPError, OSError) as exc:
             raise ChatbotEndpointError("CONNECTED_REQUEST_FAILED") from exc
-        return answer, round((time.perf_counter() - started) * 1000, 2)
+        return answer, round((time.perf_counter() - started) * 1000, 2), metadata
 
-    async def _request(self, question: str, timeout: float) -> str:
-        headers = {"Host": self.hostname, "Accept": "application/json", "Accept-Encoding": "identity"}
+    async def _request(self, question: str, timeout: float) -> tuple[str, dict[str, Any]]:
+        parts = urlsplit(self.settings.url)
+        host_header = parts.netloc or self.hostname
+        headers = {"Host": host_header, "Accept": "application/json", "Accept-Encoding": "identity"}
         if self.settings.bearer_token:
             headers["Authorization"] = f"Bearer {self.settings.bearer_token.get_secret_value()}"
         payload = {"question": question}
@@ -118,12 +143,15 @@ class ChatbotEndpoint:
         # Connect to the validated address without a second DNS lookup. TLS and HTTP
         # still use the user's hostname for certificate verification and routing.
         url = httpx.URL(self.settings.url).copy_with(host=self.address)
+        ext: dict[str, Any] = {"timeout": httpx.Timeout(timeout).as_dict()}
+        if self.is_https:
+            ext["sni_hostname"] = self.hostname
         request = httpx.Request(
             "POST",
             url,
             headers=headers,
             json=payload,
-            extensions={"sni_hostname": self.hostname, "timeout": httpx.Timeout(timeout).as_dict()},
+            extensions=ext,
         )
         async with httpx.AsyncHTTPTransport(trust_env=False) as transport:
             response = await transport.handle_async_request(request)
@@ -158,4 +186,16 @@ class ChatbotEndpoint:
             raise ChatbotEndpointError("CONNECTED_INVALID_RESPONSE")
         if len(answer) > 16_000:
             raise ChatbotEndpointError("CONNECTED_RESPONSE_TOO_LARGE")
-        return answer
+        # Keep only explicitly recognized usage fields. Never persist response bodies or headers.
+        metadata: dict[str, Any] = {}
+        if self.settings.format == "openai":
+            model = body.get("model")
+            if isinstance(model, str) and re.fullmatch(r"[a-zA-Z0-9_./:-]{1,128}", model):
+                metadata["reported_model"] = model
+            usage = body.get("usage")
+            if isinstance(usage, dict):
+                for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                    count = usage.get(field)
+                    if type(count) is int and 0 <= count <= 2**31 - 1:
+                        metadata[field] = count
+        return answer, metadata

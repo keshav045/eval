@@ -80,7 +80,7 @@ async def request_otp(
 
     repo = OtpAuthRepository(db)
     existing_user = repo.get_user_by_email(normalized_email)
-    if existing_user is None and not settings.allow_public_registration:
+    if existing_user is None and not settings.can_register(normalized_email):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
@@ -165,7 +165,7 @@ async def verify_otp(
             detail={"error": reason, "message": "Invalid, expired, or locked verification code."},
         )
 
-    if repo.get_user_by_email(normalized_email) is None and not settings.allow_public_registration:
+    if repo.get_user_by_email(normalized_email) is None and not settings.can_register(normalized_email):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={

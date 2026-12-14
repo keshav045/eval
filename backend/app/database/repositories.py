@@ -8,7 +8,9 @@ import hmac
 import secrets
 
 from sqlalchemy import and_, case, delete, desc, func, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session, selectinload
 
 from backend.app.database.models import (
     ApiKey,
@@ -18,6 +20,8 @@ from backend.app.database.models import (
     EvaluationResult,
     EvaluationRun,
     OtpChallenge,
+    PipelineStep,
+    PipelineTrace,
     Policy,
     SecurityEvent,
     Tenant,
@@ -850,6 +854,7 @@ class EvaluationRepository:
         model_version: str,
         policy_version: str,
         config: dict,
+        evaluation_trace: PipelineTrace | None = None,
     ) -> EvaluationRun:
         run = EvaluationRun(
             id=new_id("eval_"),
@@ -860,6 +865,10 @@ class EvaluationRepository:
             status="QUEUED",
             config=config,
         )
+        if evaluation_trace is not None:
+            evaluation_trace.metadata_json = {**evaluation_trace.metadata_json, "evaluation_id": run.id}
+            run.config = {**config, "trace_id": evaluation_trace.id}
+            self.db.add(evaluation_trace)
         self.db.add(run)
         self.db.commit()
         self.db.refresh(run)
@@ -892,7 +901,7 @@ class EvaluationRepository:
         result = self.db.execute(
             update(EvaluationRun)
             .where(EvaluationRun.id == run_id, EvaluationRun.status == "QUEUED")
-            .values(status="RUNNING")
+            .values(status="RUNNING", started_at=utcnow())
         )
         self.db.commit()
         return result.rowcount == 1
@@ -938,3 +947,208 @@ class EvaluationRepository:
                 )
             )
         self.db.commit()
+
+
+class PipelineTraceRepository:
+    def __init__(self, db: Session):
+        self.db = db
+
+    def ensure_trace(
+        self,
+        *,
+        tenant_id: str,
+        application_id: str,
+        user_id: str,
+        name: str,
+        source: str = "external",
+        status: str = "RUNNING",
+        trace_id: str | None = None,
+        input_summary: str | None = None,
+        output_summary: str | None = None,
+        metadata: dict | None = None,
+        total_latency_ms: float | None = None,
+        started_at: datetime | None = None,
+    ) -> PipelineTrace:
+        trace_id = trace_id or new_id("trc_")
+        now = utcnow()
+        insert = sqlite_insert if self.db.get_bind().dialect.name == "sqlite" else postgresql_insert
+        stmt = insert(PipelineTrace).values(
+            id=trace_id,
+            tenant_id=tenant_id,
+            application_id=application_id,
+            user_id=user_id,
+            name=name,
+            source=source,
+            status=status,
+            input_summary=input_summary,
+            output_summary=output_summary,
+            metadata_json=metadata or {},
+            total_latency_ms=round(float(total_latency_ms or 0.0), 2),
+            started_at=started_at or now,
+            finished_at=now if status != "RUNNING" else None,
+        )
+        self.db.execute(stmt.on_conflict_do_nothing(index_elements=[PipelineTrace.id]))
+        trace = self.lock_trace(trace_id, tenant_id=tenant_id, application_id=application_id)
+        if trace is None:
+            raise PermissionError("Trace belongs to a different tenant or application.")
+        if source == "external" and trace.source != "external":
+            raise PermissionError("Server-generated traces are read-only.")
+        if trace.finished_at is None:
+            if trace.source != source:
+                trace.source = "mixed"
+            if input_summary and not trace.input_summary:
+                trace.input_summary = input_summary
+            if metadata:
+                trace.metadata_json = {**trace.metadata_json, **metadata}
+        return trace
+
+    def lock_trace(
+        self, trace_id: str, *, tenant_id: str, application_id: str | None = None,
+    ) -> PipelineTrace | None:
+        # Serialize writes within a trace on both PostgreSQL and SQLite.
+        stmt = update(PipelineTrace).where(PipelineTrace.id == trace_id, PipelineTrace.tenant_id == tenant_id)
+        if application_id is not None:
+            stmt = stmt.where(PipelineTrace.application_id == application_id)
+        result = self.db.execute(stmt.values(id=PipelineTrace.id).execution_options(synchronize_session=False))
+        if not result.rowcount:
+            return None
+        return self.get_trace(trace_id, tenant_id=tenant_id)
+
+    def upsert_step(
+        self,
+        *,
+        trace: PipelineTrace,
+        stage: str,
+        name: str,
+        status: str = "SUCCESS",
+        step_id: str | None = None,
+        parent_step_id: str | None = None,
+        step_order: int | None = None,
+        next_step: str | None = None,
+        input_summary: str | None = None,
+        output_summary: str | None = None,
+        metrics: dict | None = None,
+        error_message: str | None = None,
+        latency_ms: float | None = None,
+        started_at: datetime | None = None,
+    ) -> PipelineStep:
+        now = utcnow()
+        step = self.db.get(PipelineStep, step_id) if step_id else None
+        if step is not None and step.trace_id != trace.id:
+            raise ValueError("Step ID is already in use.")
+
+        if step is not None:
+            if parent_step_id is not None and parent_step_id != step.parent_step_id:
+                raise ValueError("A step's parent cannot change.")
+            if step.finished_at is not None and status == "RUNNING":
+                return step
+            step.stage = stage
+            step.name = name
+            step.status = status
+            if next_step is not None:
+                step.next_step = next_step
+            if input_summary is not None:
+                step.input_summary = input_summary
+            if output_summary is not None:
+                step.output_summary = output_summary
+            if metrics:
+                step.metrics_json = {**(step.metrics_json or {}), **metrics}
+            if error_message is not None:
+                step.error_message = error_message
+            if latency_ms is not None:
+                step.latency_ms = round(float(latency_ms), 2)
+            elif status != "RUNNING" and step.latency_ms is None:
+                started = ensure_utc(step.started_at) or now
+                step.latency_ms = round(max(0.0, (now - started).total_seconds() * 1000.0), 2)
+            if status != "RUNNING" and step.finished_at is None:
+                step.finished_at = now
+        else:
+            if len(trace.steps) >= 500:
+                raise ValueError("A trace can contain up to 500 steps.")
+            if parent_step_id is not None and all(parent.id != parent_step_id for parent in trace.steps):
+                raise ValueError("The parent step must already exist in this trace.")
+            order = step_order if step_order is not None else max((s.step_order for s in trace.steps), default=0) + 1
+            step = PipelineStep(
+                id=step_id or new_id("stp_"),
+                trace_id=trace.id,
+                step_order=order,
+                parent_step_id=parent_step_id,
+                stage=stage,
+                name=name,
+                status=status,
+                next_step=next_step,
+                input_summary=input_summary,
+                output_summary=output_summary,
+                metrics_json=metrics or {},
+                error_message=error_message,
+                latency_ms=round(float(latency_ms), 2) if latency_ms is not None else None,
+                started_at=started_at or now,
+                finished_at=(started_at + timedelta(milliseconds=latency_ms or 0.0) if started_at else now)
+                if status != "RUNNING" else None,
+            )
+            trace.steps.append(step)
+
+        self.db.flush()
+        return step
+
+    def complete_trace(
+        self,
+        *,
+        trace: PipelineTrace,
+        status: str = "COMPLETED",
+        output_summary: str | None = None,
+        metadata: dict | None = None,
+        total_latency_ms: float | None = None,
+    ) -> None:
+        if trace.finished_at is not None:
+            return
+        now = utcnow()
+        trace.status = status
+        if output_summary is not None:
+            trace.output_summary = output_summary
+        if metadata:
+            trace.metadata_json = {**(trace.metadata_json or {}), **metadata}
+        if total_latency_ms is not None:
+            trace.total_latency_ms = round(float(total_latency_ms), 2)
+        else:
+            started = ensure_utc(trace.started_at) or now
+            trace.total_latency_ms = round(max(0.0, (now - started).total_seconds() * 1000.0), 2)
+        trace.finished_at = now
+
+    def get_trace(self, trace_id: str, *, tenant_id: str | None) -> PipelineTrace | None:
+        filters = [PipelineTrace.id == trace_id]
+        if tenant_id is not None:
+            filters.append(PipelineTrace.tenant_id == tenant_id)
+        stmt = (
+            select(PipelineTrace)
+            .options(selectinload(PipelineTrace.steps))
+            .where(and_(*filters))
+        )
+        return self.db.scalar(stmt)
+
+    def list_traces(
+        self,
+        *,
+        tenant_id: str,
+        application_id: str | None = None,
+        status: str | None = None,
+        limit: int = 30,
+        offset: int = 0,
+        include_steps: bool = True,
+    ) -> tuple[list[PipelineTrace], int]:
+        filters = [PipelineTrace.tenant_id == tenant_id]
+        if application_id:
+            filters.append(PipelineTrace.application_id == application_id)
+        if status:
+            filters.append(PipelineTrace.status == status)
+        total = self.db.scalar(select(func.count(PipelineTrace.id)).where(and_(*filters))) or 0
+        stmt = (
+            select(PipelineTrace)
+            .where(and_(*filters))
+            .order_by(desc(PipelineTrace.started_at), desc(PipelineTrace.id))
+            .offset(offset)
+            .limit(limit)
+        )
+        if include_steps:
+            stmt = stmt.options(selectinload(PipelineTrace.steps))
+        return list(self.db.scalars(stmt).all()), int(total)

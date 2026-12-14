@@ -2,9 +2,30 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
+import logging
+import os
 from typing import Any
 
 import httpx
+
+from .tracing import AsyncTraceRun, TraceRun, _measure_run
+
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _trace_send_failed(exc: Exception) -> None:
+    if isinstance(exc, httpx.HTTPStatusError):
+        _LOGGER.warning("GuardAI trace submission returned HTTP %s", exc.response.status_code)
+    else:
+        _LOGGER.warning("GuardAI trace submission failed (%s)", type(exc).__name__)
+
+
+def _trace_config() -> dict[str, str]:
+    base_url = os.environ.get("GUARDAI_BASE_URL") or os.environ.get("GUARDAI_URL") or os.environ["GUARDAI_BASE_URL"]
+    return {"base_url": base_url, "api_key": os.environ["GUARDAI_API_KEY"]}
 
 
 class GuardAIClient:
@@ -26,6 +47,31 @@ class GuardAIClient:
 
     def __exit__(self, *_args) -> None:
         self.close()
+
+    @classmethod
+    def from_env(cls, *, timeout: float = 2.0) -> GuardAIClient:
+        return cls(**_trace_config(), timeout=timeout)
+
+    def _emit_trace(self, path: str, payload: dict[str, Any]) -> None:
+        try:
+            self._client.post(path, json=payload).raise_for_status()
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            _trace_send_failed(exc)
+
+    @contextmanager
+    def trace(
+        self, name: str, *, metadata: dict[str, Any] | None = None, input_summary: str | None = None,
+    ) -> Iterator[TraceRun]:
+        run = TraceRun(self._emit_trace, metadata)
+        self._emit_trace("/v1/traces", {
+            "trace_id": run.id, "name": name, "metadata": run.metadata, "input_summary": input_summary,
+        })
+        completion: dict[str, Any] = {}
+        try:
+            with _measure_run(run, completion):
+                yield run
+        finally:
+            self._emit_trace(f"/v1/traces/{run.id}/complete", completion)
 
     def health(self) -> dict[str, Any]:
         return self._client.get("/health").json()
@@ -191,23 +237,51 @@ class GuardAIClient:
         mode: str = "live_model",
         system_prompt: str | None = None,
         source_model: str | None = None,
+        source_trace_id: str | None = None,
+        endpoint: dict[str, Any] | None = None,
         application_id: str | None = None,
         policy_id: str | None = None,
     ) -> dict[str, Any]:
-        resp = self._client.post(
-            "/v1/evaluations/overall",
-            json={
-                "dataset_name": dataset_name,
-                "jsonl_content": jsonl_content,
-                "mode": mode,
-                "system_prompt": system_prompt,
-                "source_model": source_model,
-                "application_id": application_id,
-                "policy_id": policy_id,
-            },
-        )
+        payload: dict[str, Any] = {
+            "dataset_name": dataset_name,
+            "jsonl_content": jsonl_content,
+            "mode": mode,
+            "system_prompt": system_prompt,
+            "source_model": source_model,
+            "application_id": application_id,
+            "policy_id": policy_id,
+        }
+        if source_trace_id is not None:
+            payload["source_trace_id"] = source_trace_id
+        if endpoint is not None:
+            payload["endpoint"] = endpoint
+        resp = self._client.post("/v1/evaluations/overall", json=payload)
         resp.raise_for_status()
         return resp.json()
+
+    def evaluate_connected_chatbot(
+        self,
+        dataset_name: str,
+        questions_jsonl: str,
+        *,
+        url: str,
+        endpoint_format: str = "question_answer",
+        model: str | None = None,
+        bearer_token: str | None = None,
+        application_id: str | None = None,
+    ) -> dict[str, Any]:
+        endpoint: dict[str, Any] = {"url": url, "format": endpoint_format}
+        if model:
+            endpoint["model"] = model
+        if bearer_token:
+            endpoint["bearer_token"] = bearer_token
+        return self.evaluate_overall(
+            dataset_name=dataset_name,
+            jsonl_content=questions_jsonl,
+            mode="connected",
+            endpoint=endpoint,
+            application_id=application_id,
+        )
 
     def audit_research_report(
         self,
@@ -282,6 +356,49 @@ class GuardAIClient:
         resp.raise_for_status()
         return resp.json()
 
+    def get_live_activity(self, application_id: str | None = None, limit: int = 30) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if application_id:
+            params["application_id"] = application_id
+        resp = self._client.get("/v1/events/live", params=params)
+        resp.raise_for_status()
+        return resp.json()
+
+    def list_events(self, application_id: str | None = None, limit: int = 50) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if application_id:
+            params["application_id"] = application_id
+        resp = self._client.get("/v1/events", params=params)
+        resp.raise_for_status()
+        return resp.json()
+
+    def list_traces(
+        self,
+        *,
+        application_id: str | None = None,
+        status: str | None = None,
+        limit: int = 30,
+        offset: int = 0,
+        include_steps: bool = True,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "limit": limit,
+            "offset": offset,
+            "include_steps": str(include_steps).lower(),
+        }
+        if application_id:
+            params["application_id"] = application_id
+        if status:
+            params["status"] = status
+        resp = self._client.get("/v1/traces", params=params)
+        resp.raise_for_status()
+        return resp.json()
+
+    def get_trace(self, trace_id: str) -> dict[str, Any]:
+        resp = self._client.get(f"/v1/traces/{trace_id}")
+        resp.raise_for_status()
+        return resp.json()
+
 
 class AsyncGuardAIClient:
     """Asynchronous client for GuardAI endpoints."""
@@ -302,6 +419,32 @@ class AsyncGuardAIClient:
 
     async def __aexit__(self, *_args) -> None:
         await self.aclose()
+
+    @classmethod
+    def from_env(cls, *, timeout: float = 2.0) -> AsyncGuardAIClient:
+        return cls(**_trace_config(), timeout=timeout)
+
+    async def _emit_trace(self, path: str, payload: dict[str, Any]) -> None:
+        try:
+            response = await self._client.post(path, json=payload)
+            response.raise_for_status()
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            _trace_send_failed(exc)
+
+    @asynccontextmanager
+    async def trace(
+        self, name: str, *, metadata: dict[str, Any] | None = None, input_summary: str | None = None,
+    ) -> AsyncIterator[AsyncTraceRun]:
+        run = AsyncTraceRun(self._emit_trace, metadata)
+        await self._emit_trace("/v1/traces", {
+            "trace_id": run.id, "name": name, "metadata": run.metadata, "input_summary": input_summary,
+        })
+        completion: dict[str, Any] = {}
+        try:
+            with _measure_run(run, completion):
+                yield run
+        finally:
+            await self._emit_trace(f"/v1/traces/{run.id}/complete", completion)
 
     async def scan_input(
         self, text: str, context_type: str = "user_prompt", policy_id: str | None = None
